@@ -175,8 +175,16 @@ public sealed class TmdbClient : IDisposable
         try
         {
             using var doc = await Get($"tv/episode_group/{Uri.EscapeDataString(info.Id)}", ct);
+            var root = doc.RootElement;
+            // The details response names the group even when the show's episode_groups list did not.
+            var resolved = new TmdbEpisodeGroupInfo(
+                info.Id,
+                string.IsNullOrWhiteSpace(info.Name) ? root.Str("name") ?? "" : info.Name,
+                info.Type != 0 ? info.Type : root.Int("type") ?? 0,
+                info.EpisodeCount > 0 ? info.EpisodeCount : root.Int("episode_count") ?? 0,
+                info.GroupCount > 0 ? info.GroupCount : root.Int("group_count") ?? 0);
             var positions = new Dictionary<int, (int, int)>();
-            var groups = doc.RootElement.Arr("groups").ToList();
+            var groups = root.Arr("groups").ToList();
             static bool IsSpecials(JsonElement g) =>
                 (g.Str("name") ?? "").Contains("special", StringComparison.OrdinalIgnoreCase);
             // Groups are numbered by "order". Some start the first real season at 0, others keep 0 for specials.
@@ -188,7 +196,7 @@ public sealed class TmdbClient : IDisposable
                     if (e.Int("id") is { } id && e.Int("order") is { } order)
                         positions.TryAdd(id, (season, order + 1));
             }
-            return new TmdbEpisodeGroup(info, positions);
+            return new TmdbEpisodeGroup(resolved, positions);
         }
         catch (ServerException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
         {

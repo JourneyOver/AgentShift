@@ -104,6 +104,69 @@ public class ConnectorTests
     }
 
     [Fact]
+    public async Task Plex_reads_a_tmdb_episode_group_ordering()
+    {
+        var h = new FakeHandler()
+            .On("/library/sections/2/all", """
+                {"MediaContainer":{"Metadata":[
+                  {"ratingKey":"100","title":"Lost","year":2004,"showOrdering":"tmdbGroup-6685b6f6feec89abe",
+                   "Guid":[{"id":"tmdb://4607"}]}]}}
+                """);
+        using var plex = new PlexConnector(PlexProfile, "tok", "cid", h);
+        var lib = new MediaLibrary("2", "TV Shows", "Plex Series", OrderingKind.Tmdb, "The Movie Database (Aired)");
+
+        var show = Assert.Single(await plex.GetShowsAsync(lib));
+
+        Assert.Equal(OrderingKind.Tmdb, show.OrderingKind);
+        Assert.Equal("6685b6f6feec89abe", show.OrderingGroupId);
+        Assert.Equal("The Movie Database (episode group)", show.OrderingLabel);
+    }
+
+    [Fact]
+    public async Task Scan_uses_the_shows_current_episode_group_and_names_it()
+    {
+        var plex = new FakeHandler()
+            .On("/library/sections/2/all", """
+                {"MediaContainer":{"Metadata":[
+                  {"ratingKey":"100","title":"Reordered Show","year":2020,"showOrdering":"tmdbGroup-dvdGroup",
+                   "Guid":[{"id":"tmdb://9000"}]}]}}
+                """)
+            .On("/library/metadata/100/allLeaves", """
+                {"MediaContainer":{"Metadata":[
+                  {"ratingKey":"1","parentIndex":1,"index":1,"title":"Departure","originallyAvailableAt":"2020-01-08"},
+                  {"ratingKey":"2","parentIndex":1,"index":2,"title":"Arrival","originallyAvailableAt":"2020-01-01"}]}}
+                """);
+        var tmdb = new FakeHandler()
+            .On("/3/tv/9000/season/1", """
+                {"episodes":[
+                  {"id":1,"season_number":1,"episode_number":1,"name":"Arrival","air_date":"2020-01-01"},
+                  {"id":2,"season_number":1,"episode_number":2,"name":"Departure","air_date":"2020-01-08"}]}
+                """)
+            .On("/3/tv/episode_group/dvdGroup", """
+                {"id":"dvdGroup","name":"DVD Order","type":3,"groups":[
+                  {"id":"g1","name":"Season 1","order":1,"episodes":[{"id":2,"order":0},{"id":1,"order":1}]}]}
+                """)
+            .On("/3/tv/9000?", """
+                {"id":9000,"name":"Reordered Show","first_air_date":"2020-01-01","seasons":[{"season_number":1}],
+                 "episode_groups":{"results":[
+                   {"id":"dvdGroup","name":"DVD Order","type":3,"episode_count":2,"group_count":1}]}}
+                """);
+
+        using var server = new PlexConnector(PlexProfile, "tok", "cid", plex);
+        using var client = new TmdbClient("0123456789abcdef0123456789abcdef", "en-US", tmdb);
+        var lib = new MediaLibrary("2", "TV Shows", "Plex Series", OrderingKind.Tmdb, "The Movie Database (Aired)");
+        var show = Assert.Single(await server.GetShowsAsync(lib));
+
+        var r = await new LibraryScanner(server, client, new ScanOptions()).ScanShowAsync(show, CancellationToken.None);
+
+        Assert.Equal("The Movie Database (DVD Order)", show.OrderingLabel);
+        Assert.Equal(ShowStatus.NoChanges, r.Status);
+        Assert.Equal(0, r.ChangedCount);
+        Assert.Contains(r.Notes, n => n.Contains("Changes are measured against your current TMDB episode group"));
+        Assert.Contains(tmdb.Requests, q => q.RequestUri!.AbsolutePath.Contains("episode_group/dvdGroup"));
+    }
+
+    [Fact]
     public async Task Jellyfin_reads_libraries_shows_and_expands_multi_episode_files()
     {
         var profile = new ServerProfile { Type = ServerType.Jellyfin, Host = "jf", Port = 8096, UserId = "u1" };

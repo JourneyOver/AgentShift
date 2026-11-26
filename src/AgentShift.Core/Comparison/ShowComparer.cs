@@ -20,15 +20,20 @@ public static class ShowComparer
     }
 
     public static ShowResult Compare(ShowInfo show, IReadOnlyList<EpisodeInfo> current, TmdbShow tmdb,
-        IEnumerable<TmdbEpisodeGroup>? groups = null)
+        IEnumerable<TmdbEpisodeGroup>? groups = null, TmdbEpisodeGroup? currentGroup = null)
     {
         var result = new ShowResult { Show = show, TmdbId = tmdb.Id, TmdbName = tmdb.Name };
 
+        // The show's current order is the baseline: an episode group's layout when one is set, else TMDB's default.
+        (int Season, int Episode) SlotOf(TmdbEpisode e) =>
+            currentGroup is not null && currentGroup.Positions.TryGetValue(e.Id, out var p) ? p : (e.Season, e.Episode);
+
+        // Links, titles and air dates identify a file. Numbers are only a hint for placeholder titles.
         var cands = tmdb.Episodes.Select(e => new Candidate { Ep = e, Norm = TitleMatcher.Normalize(e.Name) }).ToList();
         var byId = tmdb.Episodes.GroupBy(e => e.Id).ToDictionary(g => g.Key, g => g.First());
         var byTvdb = tmdb.Episodes.Where(e => e.TvdbId is not null).GroupBy(e => e.TvdbId!.Value)
             .ToDictionary(g => g.Key, g => g.First());
-        var bySlot = tmdb.Episodes.GroupBy(e => (e.Season, e.Episode)).ToDictionary(g => g.Key, g => g.First());
+        var bySlot = tmdb.Episodes.GroupBy(e => SlotOf(e)).ToDictionary(g => g.Key, g => g.First());
 
         // Current air dates shared by more than one file: an air date alone can't tell those apart.
         var currentDateCounts = current.Where(c => c.AirDate != null).GroupBy(c => c.AirDate!.Value)
@@ -38,25 +43,27 @@ public static class ShowComparer
         {
             Current = c,
             SlotEpisode = bySlot.GetValueOrDefault((c.Season, c.Episode)),
+            OrderPositions = currentGroup?.Positions,
         }).ToList();
 
         // Pass 1: identify every file.
         foreach (var r in rows)
-            Identify(r, cands, byId, byTvdb, currentDateCounts, exclude: null);
+            Identify(r, cands, byId, byTvdb, currentDateCounts, exclude: null, SlotOf);
 
-        ResolveConflicts(rows, cands, byId, byTvdb, currentDateCounts);
+        ResolveConflicts(rows, cands, byId, byTvdb, currentDateCounts, SlotOf);
         DetectSplits(rows, tmdb);
-        Classify(rows);
-        Summarize(result, rows, tmdb);
+        Classify(rows, SlotOf);
+        Summarize(result, rows, tmdb, SlotOf);
 
-        if (groups != null) PickEpisodeGroup(result, rows, groups);
+        if (groups != null) PickEpisodeGroup(result, rows, groups, currentGroup);
         return result;
     }
 
     // ---- identification -------------------------------------------------------------------
 
     private static void Identify(EpisodeResult r, List<Candidate> cands, Dictionary<int, TmdbEpisode> byId,
-        Dictionary<int, TmdbEpisode> byTvdb, Dictionary<DateOnly, int> currentDateCounts, HashSet<int>? exclude)
+        Dictionary<int, TmdbEpisode> byTvdb, Dictionary<DateOnly, int> currentDateCounts, HashSet<int>? exclude,
+        Func<TmdbEpisode, (int Season, int Episode)> slotOf)
     {
         var c = r.Current;
         r.Match = null;
@@ -87,7 +94,9 @@ public static class ShowComparer
             var dateExact = c.AirDate != null && c.AirDate == t.Ep.AirDate;
             var dateNear = !dateExact && c.AirDate is { } ca && t.Ep.AirDate is { } ta &&
                            Math.Abs(ca.DayNumber - ta.DayNumber) <= 1;
-            var sameSlot = t.Ep.Season == c.Season && t.Ep.Episode == c.Episode;
+            // In a group-ordered library the file's own number is the group's, so that is the useful hint
+            // for placeholder titles. Real titles and air dates still carry the identity.
+            var sameSlot = slotOf(t.Ep) == (c.Season, c.Episode);
             var datesUnknown = c.AirDate is null || t.Ep.AirDate is null;
 
             string? method = null;
@@ -153,7 +162,8 @@ public static class ShowComparer
     /// or the fuzzy match was wrong and the weaker ones need another look.
     /// </summary>
     private static void ResolveConflicts(List<EpisodeResult> rows, List<Candidate> cands, Dictionary<int, TmdbEpisode> byId,
-        Dictionary<int, TmdbEpisode> byTvdb, Dictionary<DateOnly, int> currentDateCounts)
+        Dictionary<int, TmdbEpisode> byTvdb, Dictionary<DateOnly, int> currentDateCounts,
+        Func<TmdbEpisode, (int Season, int Episode)> slotOf)
     {
         for (var pass = 0; pass < 3; pass++)
         {
@@ -171,7 +181,7 @@ public static class ShowComparer
                 taken.Add(keep.Match!.Id);
                 foreach (var other in list.Where(r => r != keep))
                 {
-                    Identify(other, cands, byId, byTvdb, currentDateCounts, taken);
+                    Identify(other, cands, byId, byTvdb, currentDateCounts, taken, slotOf);
                     if (other.Match != null) taken.Add(other.Match.Id);
                     changed = true;
                 }
@@ -218,7 +228,7 @@ public static class ShowComparer
 
     // ---- classification -------------------------------------------------------------------
 
-    private static void Classify(List<EpisodeResult> rows)
+    private static void Classify(List<EpisodeResult> rows, Func<TmdbEpisode, (int Season, int Episode)> slotOf)
     {
         var claimCounts = rows.Where(r => r.Match != null).GroupBy(r => r.Match!.Id).ToDictionary(g => g.Key, g => g.Count());
         var identityOfSlot = rows.Where(r => r.Match != null)
@@ -265,18 +275,20 @@ public static class ShowComparer
                 continue;
             }
 
-            if (t.Season == c.Season && t.Episode == c.Episode)
+            var target = slotOf(t);
+            if (target.Season == c.Season && target.Episode == c.Episode)
             {
                 r.Change = TitlesAgree(c.Title, t.Name) ? EpisodeChange.None : EpisodeChange.TitleOnly;
                 continue;
             }
 
-            r.Change = t.Season == 0 && c.Season != 0 ? EpisodeChange.MovedToSpecials
-                : c.Season == 0 && t.Season != 0 ? EpisodeChange.MovedFromSpecials
+            r.Change = target.Season == 0 && c.Season != 0 ? EpisodeChange.MovedToSpecials
+                : c.Season == 0 && target.Season != 0 ? EpisodeChange.MovedFromSpecials
                 : EpisodeChange.Renumbered;
+            var newCode = EpisodeResult.FormatCode(target.Season, target.Episode);
             r.Note = Join(r.Note, r.SlotEpisode is { } s
-                ? $"TMDB calls this {t.Code}. Its {c.Code} is \"{s.Name}\"."
-                : $"TMDB calls this {t.Code}. TMDB has nothing at {c.Code}.");
+                ? $"TMDB calls this {newCode}. Its {c.Code} is \"{s.Name}\"."
+                : $"TMDB calls this {newCode}. TMDB has nothing at {c.Code}.");
         }
     }
 
@@ -291,7 +303,8 @@ public static class ShowComparer
 
     private static string Join(string a, string b) => string.IsNullOrEmpty(a) ? b : a + " " + b;
 
-    private static void Summarize(ShowResult result, List<EpisodeResult> rows, TmdbShow tmdb)
+    private static void Summarize(ShowResult result, List<EpisodeResult> rows, TmdbShow tmdb,
+        Func<TmdbEpisode, (int Season, int Episode)> slotOf)
     {
         result.Episodes.AddRange(rows);
         if (rows.Count == 0)
@@ -326,11 +339,14 @@ public static class ShowComparer
 
         // Season layout differences are often the real story (e.g. TVDB splits a season TMDB keeps whole).
         var mine = rows.Where(r => r.Current.Season > 0).Select(r => r.Current.Season).Distinct().OrderBy(x => x).ToList();
-        var theirs = rows.Where(r => r.Match is { Season: > 0 }).Select(r => r.Match!.Season).Distinct().OrderBy(x => x).ToList();
+        var theirs = rows.Where(r => r.Match != null).Select(r => slotOf(r.Match!))
+            .Where(s => s.Season > 0).Select(s => s.Season).Distinct().OrderBy(x => x).ToList();
         if (mine.Count > 0 && theirs.Count > 0 && !mine.SequenceEqual(theirs))
             result.Notes.Add($"Your episodes are in {Seasons(mine)}; on TMDB the same episodes are in {Seasons(theirs)}.");
 
-        var tmdbOnly = tmdb.Episodes.Count(e => e.Season > 0) - rows.Count(r => r.Match is { Season: > 0 });
+        var tmdbRegular = tmdb.Episodes.Count(e => slotOf(e).Season > 0);
+        var matchedRegular = rows.Count(r => r.Match is not null && slotOf(r.Match!).Season > 0);
+        var tmdbOnly = tmdbRegular - matchedRegular;
         if (tmdbOnly > 0)
             result.Notes.Add($"TMDB lists {tmdbOnly} regular episode{(tmdbOnly == 1 ? "" : "s")} you don't have (this isn't a change).");
     }
@@ -344,7 +360,8 @@ public static class ShowComparer
 
     // ---- episode groups -------------------------------------------------------------------
 
-    private static void PickEpisodeGroup(ShowResult result, List<EpisodeResult> rows, IEnumerable<TmdbEpisodeGroup> groups)
+    private static void PickEpisodeGroup(ShowResult result, List<EpisodeResult> rows, IEnumerable<TmdbEpisodeGroup> groups,
+        TmdbEpisodeGroup? currentGroup)
     {
         var identified = rows.Where(r => r.Match != null && r.ExtraMatches.Count == 0 && r.Change != EpisodeChange.MergedOnTmdb).ToList();
         if (identified.Count == 0) return;
@@ -360,13 +377,16 @@ public static class ShowComparer
             if (score > bestScore) { best = g; bestScore = score; }
         }
 
-        if (best != null && bestScore >= 0.9 && bestScore > defaultScore + 0.01)
-        {
-            result.MatchingGroup = best.Info;
-            result.MatchingGroupScore = bestScore;
-            result.Notes.Add($"The TMDB episode group \"{best.Info.Name}\" ({best.Info.TypeName}) keeps {bestScore:P0} of your " +
-                             $"current numbering, against {defaultScore:P0} for TMDB's default order. If your server lets you " +
-                             "choose an episode group for this show, picking it would avoid most of the changes.");
-        }
+        // The group the show already uses is not a switch worth suggesting.
+        if (best == null || bestScore < 0.9 || bestScore <= defaultScore + 0.01 ||
+            string.Equals(best.Info.Id, currentGroup?.Info.Id, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        result.MatchingGroup = best.Info;
+        result.MatchingGroupScore = bestScore;
+        var baseline = currentGroup is null ? "TMDB's default order" : $"your current order \"{currentGroup.Info.Name}\"";
+        result.Notes.Add($"The TMDB episode group \"{best.Info.Name}\" ({best.Info.TypeName}) keeps {bestScore:P0} of your " +
+                         $"current numbering, against {defaultScore:P0} for {baseline}. If your server lets you " +
+                         "choose an episode group for this show, picking it would avoid most of the changes.");
     }
 }

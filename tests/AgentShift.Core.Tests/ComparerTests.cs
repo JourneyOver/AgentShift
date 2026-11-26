@@ -198,6 +198,98 @@ public class ComparerTests
     }
 
     [Fact]
+    public void Current_episode_group_is_the_comparison_baseline()
+    {
+        string[] titles =
+        {
+            "Arrival", "Departure", "The Long Night", "Homecoming", "Eclipse", "The Storm",
+            "New World", "Falling Star", "Quiet Place", "Aftermath", "The Return", "Finale",
+        };
+        var current = new List<EpisodeInfo>();
+        var tmdb = new List<TmdbEpisode>();
+        var positions = new Dictionary<int, (int, int)>();
+        for (var i = 1; i <= 12; i++)
+        {
+            var season = i <= 6 ? 1 : 2;
+            var episode = i <= 6 ? i : i - 6;
+            current.Add(Cur(season, episode, titles[i - 1]));
+            var t = Tm(1, i, titles[i - 1]);
+            tmdb.Add(t);
+            positions[t.Id] = (season, episode);
+        }
+        var group = new TmdbEpisodeGroup(new TmdbEpisodeGroupInfo("dvd", "DVD Order", 3, 12, 2), positions);
+        var show = new ShowInfo
+        {
+            Id = "1", Title = "Test Show", LibraryId = "l", LibraryName = "TV",
+            OrderingKind = OrderingKind.Tmdb, OrderingGroupId = "dvd",
+            OrderingLabel = "The Movie Database (DVD Order)",
+        };
+
+        var r = ShowComparer.Compare(show, current, TShow(tmdb.ToArray()), new[] { group }, group);
+
+        Assert.Equal(ShowStatus.NoChanges, r.Status);
+        Assert.Equal(0, r.ChangedCount);
+        Assert.All(r.Episodes, e => Assert.Equal(EpisodeChange.None, e.Change));
+        Assert.Null(r.MatchingGroup);
+        Assert.Equal("", r.SuggestedGroup);
+    }
+
+    [Fact]
+    public void Placeholder_titles_use_the_current_groups_numbers()
+    {
+        var eps = new[] { Tm(1, 1, "Episode 1"), Tm(1, 2, "Episode 2"), Tm(1, 3, "Episode 3"), Tm(1, 4, "Episode 4") };
+        var positions = new Dictionary<int, (int, int)>
+        {
+            [eps[2].Id] = (1, 1), [eps[0].Id] = (1, 2), [eps[3].Id] = (1, 3), [eps[1].Id] = (1, 4),
+        };
+        var group = new TmdbEpisodeGroup(new TmdbEpisodeGroupInfo("dvd", "DVD Order", 3, 4, 1), positions);
+        var show = new ShowInfo
+        {
+            Id = "1", Title = "Test Show", LibraryId = "l", LibraryName = "TV",
+            OrderingKind = OrderingKind.Tmdb, OrderingGroupId = "dvd",
+            OrderingLabel = "The Movie Database (DVD Order)",
+        };
+        var current = new[] { Cur(1, 1, "Episode 1"), Cur(1, 2, "Episode 2"), Cur(1, 3, "Episode 3"), Cur(1, 4, "Episode 4") };
+
+        var r = ShowComparer.Compare(show, current, TShow(eps), currentGroup: group);
+
+        Assert.Equal(ShowStatus.NoChanges, r.Status);
+        Assert.All(r.Episodes, e => Assert.Equal(EpisodeChange.None, e.Change));
+    }
+
+    [Fact]
+    public void Changes_are_measured_against_the_current_episode_group()
+    {
+        var current = new[] { Cur(1, 1, "Arrival"), Cur(1, 2, "Departure"), Cur(1, 3, "The Storm") };
+        var eps = new[] { Tm(1, 1, "Arrival"), Tm(1, 2, "Departure"), Tm(1, 3, "The Storm") };
+
+        var dvdPositions = new Dictionary<int, (int, int)>
+        {
+            [eps[0].Id] = (1, 3), [eps[1].Id] = (1, 1), [eps[2].Id] = (1, 2),
+        };
+        var airedPositions = new Dictionary<int, (int, int)>
+        {
+            [eps[0].Id] = (1, 1), [eps[1].Id] = (1, 2), [eps[2].Id] = (1, 3),
+        };
+        var dvd = new TmdbEpisodeGroup(new TmdbEpisodeGroupInfo("dvd", "DVD Order", 3, 3, 1), dvdPositions);
+        var aired = new TmdbEpisodeGroup(new TmdbEpisodeGroupInfo("air", "Aired Order", 1, 3, 1), airedPositions);
+        var show = new ShowInfo
+        {
+            Id = "1", Title = "Test Show", LibraryId = "l", LibraryName = "TV",
+            OrderingKind = OrderingKind.Tmdb, OrderingGroupId = "dvd",
+            OrderingLabel = "The Movie Database (DVD Order)",
+        };
+
+        var r = ShowComparer.Compare(show, current, TShow(eps), new[] { dvd, aired }, dvd);
+
+        Assert.Equal(ShowStatus.Changes, r.Status);
+        Assert.Equal(3, r.ChangedCount);
+        Assert.Equal("S01E03", r.Episodes[0].NewCode);
+        Assert.Equal("Aired Order", r.SuggestedGroup);
+        Assert.Contains(r.Notes, n => n.Contains("Aired Order") && n.Contains("your current order"));
+    }
+
+    [Fact]
     public void Duplicate_titles_do_not_steal_each_others_match()
     {
         var r = ShowComparer.Compare(Show,

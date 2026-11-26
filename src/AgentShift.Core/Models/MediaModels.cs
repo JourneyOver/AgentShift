@@ -47,6 +47,13 @@ public sealed class ShowInfo
     /// <summary>Human-readable ordering, e.g. "TheTVDB (Aired)".</summary>
     public string OrderingLabel { get; set; } = "Unknown";
     public OrderingKind OrderingKind { get; set; } = OrderingKind.Unknown;
+
+    /// <summary>
+    /// The TMDB episode group the show is currently ordered by, when the server uses an alternate order.
+    /// Null means the server's normal (aired) order for its metadata source.
+    /// </summary>
+    public string? OrderingGroupId { get; set; }
+
     public string? Path { get; init; }
 
     public string DisplayTitle => Year is { } y ? $"{Title} ({y})" : Title;

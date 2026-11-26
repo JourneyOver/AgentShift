@@ -54,17 +54,32 @@ public class HelperTests
     [InlineData("tvdbAmazon", OrderingKind.Tvdb, "TheTVDB (Amazon)")]
     public void Describes_plex_orderings(string value, OrderingKind kind, string label)
     {
-        var (k, l) = PlexConnector.DescribeOrdering(value, OrderingKind.Unknown, "x");
+        var (k, l, groupId) = PlexConnector.DescribeOrdering(value, OrderingKind.Unknown, "x");
         Assert.Equal(kind, k);
         Assert.Equal(label, l);
+        Assert.Null(groupId);
+    }
+
+    [Theory]
+    [InlineData("tmdbGroup-6685b6f6feec89abe01234567", "6685b6f6feec89abe01234567")]
+    [InlineData("tmdbgroup_6685b6f6feec89abe01234567", "6685b6f6feec89abe01234567")]
+    [InlineData("tmdbGroup:6685b6f6feec89abe01234567", "6685b6f6feec89abe01234567")]
+    [InlineData("6685b6f6feec89abe01234567", "6685b6f6feec89abe01234567")]
+    public void Recognizes_plex_episode_group_orderings(string value, string groupId)
+    {
+        var (kind, label, id) = PlexConnector.DescribeOrdering(value, OrderingKind.Unknown, "x");
+        Assert.Equal(OrderingKind.Tmdb, kind);
+        Assert.Equal("The Movie Database (episode group)", label);
+        Assert.Equal(groupId, id);
     }
 
     [Fact]
     public void Empty_plex_ordering_means_library_default()
     {
-        var (k, l) = PlexConnector.DescribeOrdering("", OrderingKind.Tvdb, "Library default");
+        var (k, l, groupId) = PlexConnector.DescribeOrdering("", OrderingKind.Tvdb, "Library default");
         Assert.Equal(OrderingKind.Tvdb, k);
         Assert.Equal("Library default", l);
+        Assert.Null(groupId);
     }
 
     [Fact]

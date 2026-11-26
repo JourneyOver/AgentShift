@@ -35,7 +35,7 @@ internal static class Program
           --library NAME        Only scan this library (repeatable). Default: all TV libraries
           --all-shows           Also compare shows that already follow TMDB order
           --no-links            Don't look up TVDB links on TMDB episodes (faster, less accurate)
-          --no-groups           Don't check TMDB episode groups
+          --no-groups           Don't look for a different TMDB episode group to suggest
           --language CODE       TMDB language, default en-US
           --csv FILE            Write every episode to a CSV file
           --shows-csv FILE      Write one row per show to a CSV file

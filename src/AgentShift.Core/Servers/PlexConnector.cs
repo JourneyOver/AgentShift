@@ -49,7 +49,7 @@ public sealed partial class PlexConnector : IMediaServerConnector
             else if (agent == "tv.plex.agents.series")
             {
                 var value = await TryGetLibraryOrdering(key, ct);
-                (kind, label) = DescribeOrdering(value, OrderingKind.Tmdb, "The Movie Database (Aired)");
+                (kind, label, _) = DescribeOrdering(value, OrderingKind.Tmdb, "The Movie Database (Aired)");
             }
             else (kind, label) = (OrderingKind.Other, AgentName(agent));
 
@@ -88,7 +88,12 @@ public sealed partial class PlexConnector : IMediaServerConnector
             // A show-level "showOrdering" attribute (present in the list when set) overrides the library default.
             var own = m.Str("showOrdering");
             if (!string.IsNullOrEmpty(own))
-                (show.OrderingKind, show.OrderingLabel) = DescribeOrdering(own, library.DefaultOrderingKind, show.OrderingLabel);
+            {
+                var (kind, label, groupId) = DescribeOrdering(own, library.DefaultOrderingKind, show.OrderingLabel);
+                show.OrderingKind = kind;
+                show.OrderingLabel = label;
+                show.OrderingGroupId = groupId;
+            }
             shows.Add(show);
         }
 
@@ -154,11 +159,18 @@ public sealed partial class PlexConnector : IMediaServerConnector
         return null;
     }
 
-    /// <summary>Turns Plex's showOrdering value into a kind and label. Empty means "library default".</summary>
-    internal static (OrderingKind Kind, string Label) DescribeOrdering(string? value, OrderingKind fallbackKind, string fallbackLabel)
+    /// <summary>
+    /// Turns Plex's showOrdering value into a kind and label. Empty means "library default". A TMDB episode
+    /// group returns its id too, so the scanner can look the group up and use its real name.
+    /// </summary>
+    internal static (OrderingKind Kind, string Label, string? GroupId) DescribeOrdering(string? value,
+        OrderingKind fallbackKind, string fallbackLabel)
     {
-        if (string.IsNullOrWhiteSpace(value)) return (fallbackKind, fallbackLabel);
-        return value switch
+        if (string.IsNullOrWhiteSpace(value)) return (fallbackKind, fallbackLabel, null);
+        if (TryGetEpisodeGroupId(value, out var groupId))
+            return (OrderingKind.Tmdb, "The Movie Database (episode group)", groupId);
+
+        var (kind, label) = value switch
         {
             "tmdbAiring" => (OrderingKind.Tmdb, "The Movie Database (Aired)"),
             "aired" or "tvdbAiring" => (OrderingKind.Tvdb, "TheTVDB (Aired)"),
@@ -170,6 +182,40 @@ public sealed partial class PlexConnector : IMediaServerConnector
             _ when value.StartsWith("tmdb", StringComparison.OrdinalIgnoreCase) => (OrderingKind.Tmdb, "The Movie Database (" + Pretty(value[4..]) + ")"),
             _ => (OrderingKind.Unknown, value),
         };
+        return (kind, label, null);
+    }
+
+    /// <summary>
+    /// Plex writes an alternate TMDB order as "tmdbGroup-&lt;group id&gt;"; some builds use the bare id.
+    /// A TMDB episode group id is a 24-character hex string (a Mongo object id).
+    /// </summary>
+    internal static bool TryGetEpisodeGroupId(string? value, out string groupId)
+    {
+        groupId = "";
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var v = value.Trim();
+
+        if (v.StartsWith("tmdb", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = v[4..];
+            if (rest.StartsWith("group", StringComparison.OrdinalIgnoreCase))
+            {
+                var id = rest[5..].TrimStart(' ', '-', '_', ':');
+                if (id.Length > 0)
+                {
+                    groupId = id;
+                    return true;
+                }
+            }
+        }
+
+        // A bare group id, which Plex-compatible providers may use directly as the order's id.
+        if (v.Length is >= 16 and <= 32 && v.All(char.IsAsciiHexDigit))
+        {
+            groupId = v;
+            return true;
+        }
+        return false;
     }
 
     private static string Pretty(string s) => s.Length == 0 ? "Default" : char.ToUpperInvariant(s[0]) + s[1..];

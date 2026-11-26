@@ -49,19 +49,35 @@ public sealed class EpisodeResult
     public EpisodeChange Change { get; set; }
     public string Note { get; set; } = "";
 
+    /// <summary>
+    /// Where the matched TMDB episodes sit in the order being compared against, when that order is an
+    /// episode group. Null means TMDB's default order.
+    /// </summary>
+    public IReadOnlyDictionary<int, (int Season, int Episode)>? OrderPositions { get; init; }
+
     // Display helpers (used by the grid and the CSV export).
     public string CurrentCode => Current.Code;
     public string CurrentTitle => Current.Title;
     public string SlotTitle => SlotEpisode?.Name ?? "(no episode at this number)";
     public string NewCode => Match is null
         ? "—"
-        : ExtraMatches.Count == 0 ? Match.Code : string.Join(" + ", new[] { Match }.Concat(ExtraMatches).Select(e => e.Code));
+        : string.Join(" + ", new[] { Match }.Concat(ExtraMatches).Select(e => CodeOf(e)));
     public string NewTitle => Match is null
         ? ""
         : ExtraMatches.Count == 0 ? Match.Name : string.Join(" / ", new[] { Match }.Concat(ExtraMatches).Select(e => e.Name));
     public string ChangeText => Describe(Change);
     public bool IsChanged => Change is not (EpisodeChange.None or EpisodeChange.TitleOnly);
     public string FileName => Current.FilePath is { } p ? Path.GetFileName(p.Replace('\\', '/')) : "";
+
+    private string CodeOf(TmdbEpisode e)
+    {
+        var (season, episode) = OrderPositions is not null && OrderPositions.TryGetValue(e.Id, out var p)
+            ? p
+            : (e.Season, e.Episode);
+        return FormatCode(season, episode);
+    }
+
+    public static string FormatCode(int season, int episode) => $"S{season:00}E{episode:00}";
 
     public static string Describe(EpisodeChange c) => c switch
     {
@@ -124,6 +140,9 @@ public sealed class ShowResult
     public string Suggestion => MatchingGroup is null
         ? ""
         : $"TMDB episode group \"{MatchingGroup.Name}\" keeps {MatchingGroupScore:P0} of your numbering";
+
+    /// <summary>The episode group to switch to, or empty when there is nothing better than the current order.</summary>
+    public string SuggestedGroup => MatchingGroup?.Name ?? "";
 
     public string NotesText => string.Join(Environment.NewLine, Notes);
     public string TmdbUrl => TmdbId is { } id ? $"https://www.themoviedb.org/tv/{id}" : "";

@@ -82,6 +82,7 @@
           <DataGridTextColumn Header="Changed" Binding="{Binding ChangedCount}" Width="100" />
           <DataGridTextColumn Header="What would change" Binding="{Binding Summary}" Width="4*" />
           <DataGridTextColumn Header="Current order" Binding="{Binding Ordering}" Width="1.5*" />
+          <DataGridTextColumn Header="Episode group" Binding="{Binding SuggestedGroup}" Width="1.5*" />
           <DataGridTextColumn Header="Library" Binding="{Binding Library}" Width="*" />
         </DataGrid.Columns>
       </DataGrid>

@@ -70,7 +70,8 @@ public sealed class LibraryScanner
     {
         try
         {
-            if (show.OrderingKind == OrderingKind.Tmdb && !_options.CompareShowsAlreadyOnTmdb)
+            // A show on a TMDB episode group is not on TMDB's default order, so it still needs comparing.
+            if (show.OrderingKind == OrderingKind.Tmdb && show.OrderingGroupId is null && !_options.CompareShowsAlreadyOnTmdb)
                 return new ShowResult
                 {
                     Show = show,
@@ -102,25 +103,54 @@ public sealed class LibraryScanner
                     Summary = $"TMDB id {tmdbId} no longer exists on TMDB.",
                 };
 
-            var result = ShowComparer.Compare(show, episodes, tmdbShow);
+            // A show already reordered to a TMDB episode group must be compared against that group,
+            // otherwise episodes correctly placed in the group look like changes.
+            var currentGroupId = show.OrderingGroupId;
+            var currentGroupInfo = currentGroupId is null
+                ? null
+                : tmdbShow.EpisodeGroups.FirstOrDefault(g =>
+                    string.Equals(g.Id, currentGroupId, StringComparison.OrdinalIgnoreCase));
+
+            TmdbEpisodeGroup? currentGroup = null;
+            if (currentGroupId is not null)
+            {
+                var info = currentGroupInfo ?? new TmdbEpisodeGroupInfo(currentGroupId, "", 0, 0, 0);
+                currentGroup = await _tmdb.GetEpisodeGroupAsync(info, ct);
+            }
+
+            if (currentGroupId is not null)
+                show.OrderingLabel = (currentGroup?.Info ?? currentGroupInfo) is { } named
+                    ? $"The Movie Database ({GroupName(named)})"
+                    : "The Movie Database (episode group)";
+
+            var result = ShowComparer.Compare(show, episodes, tmdbShow, currentGroup: currentGroup);
 
             // Second pass with TVDB links on TMDB episodes, only for shows that still have loose ends.
             if (_options.UseEpisodeLinks && NeedsLinks(result, episodes))
             {
                 await _tmdb.LoadEpisodeTvdbIdsAsync(tmdbId.Value, tmdbShow.Episodes, ct);
-                result = ShowComparer.Compare(show, episodes, tmdbShow);
+                result = ShowComparer.Compare(show, episodes, tmdbShow, currentGroup: currentGroup);
             }
 
             if (_options.CheckEpisodeGroups && result.Status is ShowStatus.Changes or ShowStatus.NeedsReview &&
                 tmdbShow.EpisodeGroups.Count > 0)
             {
                 var groups = new List<TmdbEpisodeGroup>();
-                foreach (var info in tmdbShow.EpisodeGroups.Take(12))
+                foreach (var info in tmdbShow.EpisodeGroups
+                             .Where(g => !string.Equals(g.Id, currentGroupId, StringComparison.OrdinalIgnoreCase))
+                             .Take(12))
                     if (await _tmdb.GetEpisodeGroupAsync(info, ct) is { } g) groups.Add(g);
-                result = ShowComparer.Compare(show, episodes, tmdbShow, groups);
+                result = ShowComparer.Compare(show, episodes, tmdbShow, groups, currentGroup);
             }
 
-            if (show.OrderingKind == OrderingKind.Tmdb)
+            if (currentGroup is not null)
+                result.Notes.Insert(0, $"Changes are measured against your current TMDB episode group " +
+                                       $"\"{GroupName(currentGroup.Info)}\".");
+            else if (currentGroupId is not null)
+                result.Notes.Insert(0, "Couldn't load this show's current TMDB episode group, so changes are " +
+                                       "measured against TMDB's default order.");
+
+            if (show.OrderingKind == OrderingKind.Tmdb && show.OrderingGroupId is null)
                 result.Notes.Insert(0, "This show already follows TMDB order; it was compared because you asked for all shows.");
             return result;
         }
@@ -133,6 +163,11 @@ public sealed class LibraryScanner
             return new ShowResult { Show = show, Status = ShowStatus.Error, Summary = ex.Message };
         }
     }
+
+    private static string GroupName(TmdbEpisodeGroupInfo g) =>
+        !string.IsNullOrWhiteSpace(g.Name) ? g.Name
+        : g.TypeName == "Other" ? "episode group"
+        : $"{g.TypeName} order";
 
     private static bool NeedsLinks(ShowResult r, IReadOnlyList<EpisodeInfo> episodes) =>
         episodes.Any(e => e.TvdbEpisodeId != null) &&

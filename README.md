@@ -18,7 +18,7 @@ For each episode file, AgentShift works out which TMDB episode it really is and 
 | **Title differs** | Same episode and number, different title (not a real problem) |
 | **Check by hand** | AgentShift can't be sure, e.g. a different title at the same number |
 
-It also spots season layout changes (for example, TVDB's seasons 1–2 being TMDB's season 1). When TMDB has an **episode group** (an alternate order) that would keep your current numbering, it suggests that group.
+It also spots season layout changes (for example, TVDB's seasons 1–2 being TMDB's season 1). When a show already uses a TMDB **episode group**, AgentShift compares against that group, so an order you have already fixed is not reported as a change. When a different group would keep more of your numbering, the show list names the group to switch to.
 
 Matching uses, in order: the TMDB and TVDB episode links your server already has, TVDB links stored on TMDB, then titles and air dates.
 

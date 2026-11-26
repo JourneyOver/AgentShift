@@ -37,11 +37,12 @@ public static class CsvExporter
     public static void WriteShows(string path, IEnumerable<ShowResult> results)
     {
         var sb = new StringBuilder();
-        Row(sb, "Show", "Library", "Current ordering", "Status", "Episodes", "Changed", "Titles differ",
-            "Summary", "Suggestion", "Notes", "TMDB link");
+        Row(sb, "Show", "Library", "Current ordering", "Episode group", "Status", "Episodes", "Changed",
+            "Titles differ", "Summary", "Suggestion", "Notes", "TMDB link");
         foreach (var s in results)
-            Row(sb, s.Title, s.Library, s.Ordering, s.StatusText, s.EpisodeCount.ToString(), s.ChangedCount.ToString(),
-                s.TitleOnlyCount.ToString(), s.Summary, s.Suggestion, string.Join(" ", s.Notes), s.TmdbUrl);
+            Row(sb, s.Title, s.Library, s.Ordering, s.SuggestedGroup, s.StatusText, s.EpisodeCount.ToString(),
+                s.ChangedCount.ToString(), s.TitleOnlyCount.ToString(), s.Summary, s.Suggestion,
+                string.Join(" ", s.Notes), s.TmdbUrl);
         File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
     }
 
