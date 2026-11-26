@@ -5,11 +5,13 @@
 #   packaging/build.sh macos     -> dist/AgentShift-<v>-macos-<arch>.zip (and .dmg when run on a Mac)
 #   packaging/build.sh all
 # Everything is self-contained: people don't need to install .NET.
+# Set AGENTSHIFT_VERSION to override the version from Directory.Build.props;
+# the rolling dev release does this so each build installs over the last one.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-VERSION="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -1)"
+VERSION="${AGENTSHIFT_VERSION:-$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -1)}"
 DIST="$ROOT/dist"
 OUT="$ROOT/artifacts"
 mkdir -p "$DIST" "$OUT"
@@ -20,6 +22,7 @@ publish() { # rid dir
   rm -rf "$dir"
   for proj in src/AgentShift.App src/AgentShift.Cli; do
     dotnet publish "$proj" -c Release -r "$rid" --self-contained true -o "$dir" \
+      -p:Version="$VERSION" \
       -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
       -p:EnableCompressionInSingleFile=true -p:DebugType=none -p:GenerateDocumentationFile=false -v q
   done

@@ -69,6 +69,8 @@ packaging/build.sh macos     # .app zip, plus .dmg when run on a Mac
 
 Releases are automatic. Raise `<Version>` in `Directory.Build.props` and push to `main`, and GitHub Actions builds every package and publishes them as release `v<version>`. Pushing a tag like `v1.2.3` also works.
 
+Every other push to `main` refreshes the rolling [`dev` prerelease](https://github.com/stark23x/AgentShift/releases/tag/dev) with the same packages, built from that commit. Dev builds take the workflow run number as their patch version, so each one upgrades the previous dev build. They are unsigned, like the regular packages. If a later stable release has a lower version than your dev build, uninstall the dev build before installing it.
+
 Project layout:
 
 - `src/AgentShift.Core`: server connectors (Plex, Emby/Jellyfin), TMDB client, comparison engine, settings and secure storage

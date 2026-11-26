@@ -16,16 +16,22 @@ env:
   AVALONIA_TELEMETRY_OPTOUT: 1
 
 jobs:
-  # Decides whether this run publishes a release:
+  # Decides which version this run builds and whether it publishes a release:
   #  - pushing a tag like v1.2.3 releases that tag, or
   #  - pushing to main releases automatically when <Version> in Directory.Build.props
   #    has no release yet (so bumping the version is all it takes).
+  # Pushes to main that are not releases build as dev snapshots instead: the
+  # workflow run number replaces the patch version, so each dev build is newer
+  # than the last and installs over it.
   version:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      package_version: ${{ steps.v.outputs.package_version }}
+      dev_version: ${{ steps.v.outputs.dev_version }}
       release: ${{ steps.v.outputs.release }}
       tag: ${{ steps.v.outputs.tag }}
+      previous_tag: ${{ steps.v.outputs.previous_tag }}
     steps:
       - uses: actions/checkout@v4
       - id: v
@@ -33,19 +39,55 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -1)
-          echo "version=$v" >> "$GITHUB_OUTPUT"
+          major=${v%%.*}
+          rest=${v#*.}
+          minor=${rest%%.*}
+          patch=${rest#*.}
+          patch=${patch%%[!0-9]*}
+          dev="$major.$minor.$((patch + GITHUB_RUN_NUMBER))"
+
+          release=false
+          tag=
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "release=true" >> "$GITHUB_OUTPUT"
-            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            release=true
+            tag="$GITHUB_REF_NAME"
           elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]] &&
                ! gh release view "v$v" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "New version $v: this run will publish release v$v."
-            echo "release=true" >> "$GITHUB_OUTPUT"
-            echo "tag=v$v" >> "$GITHUB_OUTPUT"
+            release=true
+            tag="v$v"
           else
-            echo "Release v$v already exists (or this isn't a push to main): no release."
-            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "No release for $v in this run."
           fi
+
+          # Dev snapshots take the dev version; releases keep the version from
+          # Directory.Build.props. PR builds are never published, so they too
+          # build with the plain version.
+          if [[ "$release" == "true" ]]; then
+            package="$v"
+          elif [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            package="$dev"
+          else
+            package="$v"
+          fi
+
+          # The rolling dev tag must not become the base for a stable release's
+          # generated notes, so point those at the last stable release.
+          previous=
+          if [[ "$release" == "true" ]]; then
+            previous=$(gh release list -R "$GITHUB_REPOSITORY" \
+              --exclude-drafts --exclude-pre-releases --limit 30 --json tagName \
+              --jq '.[].tagName' | grep -vxF "$tag" | head -1)
+          fi
+
+          {
+            echo "version=$v"
+            echo "package_version=$package"
+            echo "dev_version=$dev"
+            echo "release=$release"
+            echo "tag=$tag"
+            echo "previous_tag=$previous"
+          } >> "$GITHUB_OUTPUT"
 
   test:
     runs-on: ubuntu-latest
@@ -57,8 +99,10 @@ jobs:
       - run: dotnet test tests/AgentShift.Core.Tests -c Release
 
   windows-linux:
-    needs: test
+    needs: [version, test]
     runs-on: ubuntu-latest
+    env:
+      AGENTSHIFT_VERSION: ${{ needs.version.outputs.package_version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -73,8 +117,10 @@ jobs:
           path: dist/*
 
   macos:
-    needs: test
+    needs: [version, test]
     runs-on: macos-latest
+    env:
+      AGENTSHIFT_VERSION: ${{ needs.version.outputs.package_version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -95,10 +141,63 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: AgentShift ${{ needs.version.outputs.version }}
+          previous_tag: ${{ needs.version.outputs.previous_tag }}
           files: dist/*
           generate_release_notes: true
+
+  dev-release:
+    # Rolling dev build: every push to main refreshes the "dev" prerelease, so
+    # testers always get the newest main. Skipped when a stable release is
+    # published from the same run, since that commit is already available there.
+    if: needs.version.outputs.release != 'true' && github.ref == 'refs/heads/main'
+    needs: [version, windows-linux, macos]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: dev-release
+      cancel-in-progress: true
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: dev
+          target_commitish: ${{ github.sha }}
+          name: AgentShift dev ${{ needs.version.outputs.dev_version }}
+          body: |
+            Rolling development build of the latest `main`, refreshed on every push.
+
+            - Commit: [`${{ github.sha }}`](https://github.com/${{ github.repository }}/commit/${{ github.sha }})
+            - Workflow run: [build #${{ github.run_number }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+            These builds are unsigned and meant for testing. For a stable build, see the
+            [latest release](https://github.com/${{ github.repository }}/releases/latest).
+          prerelease: true
+          make_latest: "false"
+          overwrite_files: true
+          files: dist/*
+      - name: Remove assets from older dev builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_VERSION: ${{ needs.version.outputs.package_version }}
+        run: |
+          keep="AgentShift-$PACKAGE_VERSION-"
+          assets=$(gh release view dev -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for name in $assets; do
+            case "$name" in
+              "$keep"*) ;;
+              *) echo "Removing $name"; gh release delete-asset dev "$name" -R "$GITHUB_REPOSITORY" --yes ;;
+            esac
+          done
+      - name: Point the dev tag at this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/dev" \
+            -f sha="$GITHUB_SHA" -F force=true >/dev/null
