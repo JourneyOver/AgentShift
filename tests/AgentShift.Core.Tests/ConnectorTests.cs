@@ -167,6 +167,63 @@ public class ConnectorTests
     }
 
     [Fact]
+    public async Task Scan_checks_every_episode_group_even_past_the_first_dozen()
+    {
+        // Twelve groups that keep TMDB's default order, then the one that matches the library.
+        var groupList = new StringBuilder();
+        for (var i = 1; i <= 13; i++)
+        {
+            if (i > 1) groupList.Append(',');
+            groupList.Append(i == 13
+                ? """{"id":"g13","name":"Fitting Order","type":3,"episode_count":2,"group_count":1}"""
+                : $$"""{"id":"g{{i}}","name":"Group {{i}}","type":3,"episode_count":2,"group_count":1}""");
+        }
+
+        var plex = new FakeHandler()
+            .On("/library/metadata/100/allLeaves", """
+                {"MediaContainer":{"Metadata":[
+                  {"ratingKey":"1","parentIndex":1,"index":1,"title":"Beta"},
+                  {"ratingKey":"2","parentIndex":1,"index":2,"title":"Alpha"}]}}
+                """);
+        var tmdb = new FakeHandler()
+            .On("/3/find/555", """{"tv_results":[{"id":9001}]}""")
+            .On("/3/tv/9001/season/1", """
+                {"episodes":[
+                  {"id":1,"season_number":1,"episode_number":1,"name":"Alpha"},
+                  {"id":2,"season_number":1,"episode_number":2,"name":"Beta"}]}
+                """)
+            .On("/3/tv/9001?", """
+                {"id":9001,"name":"Many Groups","first_air_date":"2020-01-01","seasons":[{"season_number":1}],
+                 "episode_groups":{"results":[GROUPS]}}
+                """.Replace("GROUPS", groupList.ToString()));
+        for (var i = 1; i <= 12; i++)
+            tmdb.On($"/3/tv/episode_group/g{i}", """
+                {"id":"g","name":"Group","type":3,"groups":[
+                  {"id":"s1","name":"Season 1","order":1,"episodes":[{"id":1,"order":0},{"id":2,"order":1}]}]}
+                """);
+        tmdb.On("/3/tv/episode_group/g13", """
+            {"id":"g13","name":"Fitting Order","type":3,"groups":[
+              {"id":"s1","name":"Season 1","order":1,"episodes":[{"id":2,"order":0},{"id":1,"order":1}]}]}
+            """);
+
+        using var server = new PlexConnector(PlexProfile, "tok", "cid", plex);
+        using var client = new TmdbClient("0123456789abcdef0123456789abcdef", "en-US", tmdb);
+        var show = new ShowInfo
+        {
+            Id = "100", Title = "Many Groups", Year = 2020, LibraryId = "2", LibraryName = "TV Shows",
+            TvdbId = 555, OrderingKind = OrderingKind.Tvdb, OrderingLabel = "TheTVDB (Aired)",
+        };
+
+        var r = await new LibraryScanner(server, client, new ScanOptions()).ScanShowAsync(show, CancellationToken.None);
+
+        Assert.Equal(ShowStatus.Changes, r.Status);
+        Assert.NotNull(r.MatchingGroup);
+        Assert.Equal("g13", r.MatchingGroup!.Id);
+        Assert.Equal("Fitting Order", r.MatchingGroup.Name);
+        Assert.Equal(13, tmdb.Requests.Count(q => q.RequestUri!.AbsolutePath.Contains("/tv/episode_group/")));
+    }
+
+    [Fact]
     public async Task Jellyfin_reads_libraries_shows_and_expands_multi_episode_files()
     {
         var profile = new ServerProfile { Type = ServerType.Jellyfin, Host = "jf", Port = 8096, UserId = "u1" };
