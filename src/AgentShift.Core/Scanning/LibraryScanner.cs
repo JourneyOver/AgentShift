@@ -132,11 +132,11 @@ public sealed class LibraryScanner
                 result = ShowComparer.Compare(show, episodes, tmdbShow, currentGroup: currentGroup);
             }
 
-            if (_options.CheckEpisodeGroups && result.Status is ShowStatus.Changes or ShowStatus.NeedsReview &&
-                tmdbShow.EpisodeGroups.Count > 0)
+            if (_options.CheckEpisodeGroups && result.Status is ShowStatus.Changes or ShowStatus.NeedsReview)
             {
                 // Every group has to be read: there is no useful order to the list, and a show can have
                 // dozens (anime especially). Fetch them together; TmdbClient limits how many run at once.
+                // A show with no groups still needs the pass, to say whether one could be created.
                 var candidates = tmdbShow.EpisodeGroups
                     .Where(g => !string.Equals(g.Id, currentGroupId, StringComparison.OrdinalIgnoreCase))
                     .ToList();

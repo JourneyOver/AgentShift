@@ -224,6 +224,43 @@ public class ConnectorTests
     }
 
     [Fact]
+    public async Task Scan_says_a_new_group_could_match_when_the_show_has_no_groups()
+    {
+        var plex = new FakeHandler()
+            .On("/library/metadata/100/allLeaves", """
+                {"MediaContainer":{"Metadata":[
+                  {"ratingKey":"1","parentIndex":1,"index":1,"title":"Beta"},
+                  {"ratingKey":"2","parentIndex":1,"index":2,"title":"Alpha"}]}}
+                """);
+        var tmdb = new FakeHandler()
+            .On("/3/find/555", """{"tv_results":[{"id":9002}]}""")
+            .On("/3/tv/9002/season/1", """
+                {"episodes":[
+                  {"id":1,"season_number":1,"episode_number":1,"name":"Alpha"},
+                  {"id":2,"season_number":1,"episode_number":2,"name":"Beta"}]}
+                """)
+            .On("/3/tv/9002?", """
+                {"id":9002,"name":"No Groups Yet","first_air_date":"2020-01-01","seasons":[{"season_number":1}],
+                 "episode_groups":{"results":[]}}
+                """);
+
+        using var server = new PlexConnector(PlexProfile, "tok", "cid", plex);
+        using var client = new TmdbClient("0123456789abcdef0123456789abcdef", "en-US", tmdb);
+        var show = new ShowInfo
+        {
+            Id = "100", Title = "No Groups Yet", Year = 2020, LibraryId = "2", LibraryName = "TV Shows",
+            TvdbId = 555, OrderingKind = OrderingKind.Tvdb, OrderingLabel = "TheTVDB (Aired)",
+        };
+
+        var r = await new LibraryScanner(server, client, new ScanOptions()).ScanShowAsync(show, CancellationToken.None);
+
+        Assert.True(r.CustomGroupPossible);
+        Assert.Equal("Could create a new group", r.SuggestedGroup);
+        Assert.Contains(r.Notes, n => n.Contains("new one could"));
+        Assert.DoesNotContain(tmdb.Requests, q => q.RequestUri!.AbsolutePath.Contains("/tv/episode_group/"));
+    }
+
+    [Fact]
     public async Task Jellyfin_reads_libraries_shows_and_expands_multi_episode_files()
     {
         var profile = new ServerProfile { Type = ServerType.Jellyfin, Host = "jf", Port = 8096, UserId = "u1" };

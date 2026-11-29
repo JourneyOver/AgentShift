@@ -108,6 +108,12 @@ public sealed class ShowResult
     public TmdbEpisodeGroupInfo? MatchingGroup { get; set; }
     public double MatchingGroupScore { get; set; }
 
+    /// <summary>
+    /// True when no existing group keeps the numbering, but a new one could: every file is its own TMDB
+    /// episode and any numbering holes can be filled from episodes TMDB has.
+    /// </summary>
+    public bool CustomGroupPossible { get; set; }
+
     public int EpisodeCount => Episodes.Count;
     public int ChangedCount => Episodes.Count(e => e.IsChanged);
     public int TitleOnlyCount => Episodes.Count(e => e.Change == EpisodeChange.TitleOnly);
@@ -137,12 +143,18 @@ public sealed class ShowResult
         _ => 3,
     };
 
-    public string Suggestion => MatchingGroup is null
-        ? ""
-        : $"TMDB episode group \"{MatchingGroup.Name}\" keeps {MatchingGroupScore:P0} of your numbering";
+    public string Suggestion => MatchingGroup is not null
+        ? $"TMDB episode group \"{MatchingGroup.Name}\" keeps {MatchingGroupScore:P0} of your numbering"
+        : CustomGroupPossible
+            ? "No existing TMDB episode group matches, but a new one could"
+            : "";
 
-    /// <summary>The episode group to switch to, or empty when there is nothing better than the current order.</summary>
-    public string SuggestedGroup => MatchingGroup?.Name ?? "";
+    /// <summary>
+    /// The episode group to switch to, or empty when there is nothing better. When none exists but one
+    /// could be made, says so rather than naming a group.
+    /// </summary>
+    public string SuggestedGroup => MatchingGroup?.Name ??
+                                    (CustomGroupPossible ? "Could create a new group" : "");
 
     public string NotesText => string.Join(Environment.NewLine, Notes);
     public string TmdbUrl => TmdbId is { } id ? $"https://www.themoviedb.org/tv/{id}" : "";

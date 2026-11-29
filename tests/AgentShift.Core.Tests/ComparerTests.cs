@@ -198,6 +198,68 @@ public class ComparerTests
     }
 
     [Fact]
+    public void A_custom_group_is_possible_when_every_episode_is_a_separate_tmdb_episode()
+    {
+        var r = ShowComparer.Compare(Show,
+            new[] { Cur(1, 1, "Beta"), Cur(1, 2, "Alpha") },
+            TShow(Tm(1, 1, "Alpha"), Tm(1, 2, "Beta")),
+            Array.Empty<TmdbEpisodeGroup>());
+
+        Assert.True(r.CustomGroupPossible);
+        Assert.Equal("Could create a new group", r.SuggestedGroup);
+        Assert.Contains(r.Notes, n => n.Contains("new one could") && n.Contains("2 episodes"));
+    }
+
+    [Fact]
+    public void A_custom_group_is_not_possible_when_a_file_has_no_tmdb_episode()
+    {
+        var r = ShowComparer.Compare(Show,
+            new[] { Cur(1, 1, "Pilot"), Cur(1, 2, "Unaired Extra") },
+            TShow(Tm(1, 1, "Pilot")),
+            Array.Empty<TmdbEpisodeGroup>());
+
+        Assert.False(r.CustomGroupPossible);
+        Assert.Equal("", r.SuggestedGroup);
+    }
+
+    [Fact]
+    public void A_custom_group_needs_a_spare_episode_to_fill_a_numbering_gap()
+    {
+        // Reordered episodes (so a group would be needed) plus a hole at your S02E02.
+        var current = new[]
+        {
+            Cur(1, 1, "Beta"), Cur(1, 2, "Alpha"), Cur(2, 1, "Gamma"), Cur(2, 3, "Delta"),
+        };
+        var eps = new[]
+        {
+            Tm(1, 1, "Alpha"), Tm(1, 2, "Beta"), Tm(2, 1, "Gamma"), Tm(2, 2, "Delta"),
+        };
+
+        var withoutSpare = ShowComparer.Compare(Show, current, TShow(eps), Array.Empty<TmdbEpisodeGroup>());
+        Assert.False(withoutSpare.CustomGroupPossible);
+
+        var withSpare = ShowComparer.Compare(Show, current,
+            TShow(eps.Append(Tm(2, 3, "Filler")).ToArray()), Array.Empty<TmdbEpisodeGroup>());
+
+        Assert.True(withSpare.CustomGroupPossible);
+        Assert.Contains(withSpare.Notes, n => n.Contains("1 extra episode"));
+    }
+
+    [Fact]
+    public void A_custom_group_is_not_suggested_when_an_existing_group_already_matches()
+    {
+        var current = new[] { Cur(1, 1, "Beta"), Cur(1, 2, "Alpha") };
+        var eps = new[] { Tm(1, 1, "Alpha"), Tm(1, 2, "Beta") };
+        var positions = new Dictionary<int, (int, int)> { [eps[0].Id] = (1, 2), [eps[1].Id] = (1, 1) };
+        var group = new TmdbEpisodeGroup(new TmdbEpisodeGroupInfo("g1", "Fitting Order", 3, 2, 1), positions);
+
+        var r = ShowComparer.Compare(Show, current, TShow(eps), new[] { group });
+
+        Assert.False(r.CustomGroupPossible);
+        Assert.Equal("Fitting Order", r.SuggestedGroup);
+    }
+
+    [Fact]
     public void Current_episode_group_is_the_comparison_baseline()
     {
         string[] titles =

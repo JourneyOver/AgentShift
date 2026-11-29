@@ -55,7 +55,11 @@ public static class ShowComparer
         Classify(rows, SlotOf);
         Summarize(result, rows, tmdb, SlotOf);
 
-        if (groups != null) PickEpisodeGroup(result, rows, groups, currentGroup);
+        if (groups != null)
+        {
+            PickEpisodeGroup(result, rows, groups, currentGroup);
+            AssessCustomGroup(result, rows, tmdb);
+        }
         return result;
     }
 
@@ -388,5 +392,51 @@ public static class ShowComparer
         result.Notes.Add($"The TMDB episode group \"{best.Info.Name}\" ({best.Info.TypeName}) keeps {bestScore:P0} of your " +
                          $"current numbering, against {defaultScore:P0} for {baseline}. If your server lets you " +
                          "choose an episode group for this show, picking it would avoid most of the changes.");
+    }
+
+    /// <summary>
+    /// No existing group keeps the numbering, but could one be created that does? A TMDB episode group
+    /// only reorders existing episodes: it cannot add, split or merge them. So every file has to be its
+    /// own TMDB episode, no number may be claimed twice, and any holes in the numbering need an episode
+    /// TMDB has and the library lacks to sit in them.
+    /// </summary>
+    private static void AssessCustomGroup(ShowResult result, List<EpisodeResult> rows, TmdbShow tmdb)
+    {
+        if (result.MatchingGroup is not null || rows.Count == 0) return;
+        if (!rows.Any(r => r.IsChanged)) return;
+
+        var blocked = rows.Count(r => r.Match is null ||
+                                      r.Change is EpisodeChange.MergedOnTmdb or EpisodeChange.SplitOnTmdb);
+        if (blocked > 0) return;
+
+        var slots = rows.Select(r => (r.Current.Season, r.Current.Episode)).ToList();
+        if (slots.Any(s => s.Season < 0 || s.Episode < 1)) return;
+        if (slots.Distinct().Count() != slots.Count) return;
+
+        var used = new HashSet<int>();
+        foreach (var r in rows)
+        {
+            used.Add(r.Match!.Id);
+            foreach (var extra in r.ExtraMatches) used.Add(extra.Id);
+        }
+        if (used.Count != rows.Count) return; // two files are the same TMDB episode
+
+        var gaps = 0;
+        foreach (var season in slots.GroupBy(s => s.Season))
+        {
+            var numbers = season.Select(s => s.Episode).Distinct().ToList();
+            gaps += numbers.Max() - numbers.Count;
+        }
+        var spare = tmdb.Episodes.Count(e => !used.Contains(e.Id));
+        if (gaps > spare) return;
+
+        result.CustomGroupPossible = true;
+        result.Notes.Add($"No existing TMDB episode group keeps this numbering, but a new one could: " +
+                         $"all {rows.Count} episodes are separate episodes on TMDB" +
+                         (gaps > 0
+                             ? $", and TMDB has the {gaps} extra episode{(gaps == 1 ? "" : "s")} needed to fill the numbering gaps."
+                             : ".") +
+                         " Create a group in your current order on TMDB and it would match every episode. " +
+                         "Episode groups only reorder episodes, so nothing would be added or merged.");
     }
 }
