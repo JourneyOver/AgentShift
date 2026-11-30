@@ -221,6 +221,58 @@ public class ConnectorTests
         Assert.Equal("g13", r.MatchingGroup!.Id);
         Assert.Equal("Fitting Order", r.MatchingGroup.Name);
         Assert.Equal(13, tmdb.Requests.Count(q => q.RequestUri!.AbsolutePath.Contains("/tv/episode_group/")));
+
+        // The suggested group is also compared, so the app can show what would remain after switching.
+        Assert.NotNull(r.SuggestedOrder);
+        Assert.True(r.HasSuggestedOrder);
+        Assert.Equal(ShowStatus.NoChanges, r.SuggestedOrder!.Status);
+        Assert.Equal(0, r.SuggestedOrder.ChangedCount);
+    }
+
+    [Fact]
+    public async Task Scan_previews_a_suggested_group_below_100_percent()
+    {
+        // Library order is E2, E1, E3..E10; TMDB's default is E1..E10.
+        var names = new[] { "Arrival", "Departure", "The Long Night", "Homecoming", "Eclipse", "The Storm", "New World", "Falling Star", "Quiet Place", "Aftermath" };
+        var leaves = string.Join(",", new[] { 2, 1, 3, 4, 5, 6, 7, 8, 9, 10 }
+            .Select((n, i) => $$"""{"ratingKey":"{{n}}","parentIndex":1,"index":{{i + 1}},"title":"{{names[n - 1]}}"}"""));
+        var plex = new FakeHandler()
+            .On("/library/metadata/100/allLeaves", "{\"MediaContainer\":{\"Metadata\":[" + leaves + "]}}");
+
+        var season = string.Join(",", Enumerable.Range(1, 10)
+            .Select(i => $$"""{"id":{{i}},"season_number":1,"episode_number":{{i}},"name":"{{names[i - 1]}}"}"""));
+        // The group fixes the swap but moves E10 to slot 11, so 9 of 10 episodes keep their number.
+        var groupEpisodes = string.Join(",", new[] { 2, 1, 3, 4, 5, 6, 7, 8, 9 }
+            .Select((id, i) => $$"""{"id":{{id}},"order":{{i}}}""")
+            .Append("""{"id":10,"order":10}"""));
+        var tmdb = new FakeHandler()
+            .On("/3/find/555", """{"tv_results":[{"id":9003}]}""")
+            .On("/3/tv/9003/season/1", $$"""{"episodes":[{{season}}]}""")
+            .On("/3/tv/9003?", """
+                {"id":9003,"name":"Near Group","first_air_date":"2020-01-01","seasons":[{"season_number":1}],
+                 "episode_groups":{"results":[{"id":"near","name":"Near Order","type":3,"episode_count":10,"group_count":1}]}}
+                """)
+            .On("/3/tv/episode_group/near", $$"""
+                {"id":"near","name":"Near Order","type":3,"groups":[
+                  {"id":"s1","name":"Season 1","order":1,"episodes":[{{groupEpisodes}}]}]}
+                """);
+
+        using var server = new PlexConnector(PlexProfile, "tok", "cid", plex);
+        using var client = new TmdbClient("0123456789abcdef0123456789abcdef", "en-US", tmdb);
+        var show = new ShowInfo
+        {
+            Id = "100", Title = "Near Group", Year = 2020, LibraryId = "2", LibraryName = "TV Shows",
+            TvdbId = 555, OrderingKind = OrderingKind.Tvdb, OrderingLabel = "TheTVDB (Aired)",
+        };
+
+        var r = await new LibraryScanner(server, client, new ScanOptions()).ScanShowAsync(show, CancellationToken.None);
+
+        Assert.Equal(ShowStatus.Changes, r.Status);
+        Assert.Equal("Near Order", r.SuggestedGroup);
+        Assert.NotNull(r.SuggestedOrder);
+        Assert.Equal(1, r.SuggestedOrder!.ChangedCount);
+        var moved = Assert.Single(r.SuggestedOrder.Episodes, e => e.IsChanged);
+        Assert.Equal("S01E11", moved.NewCode);
     }
 
     [Fact]

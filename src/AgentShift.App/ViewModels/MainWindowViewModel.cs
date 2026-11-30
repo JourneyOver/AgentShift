@@ -47,6 +47,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [ObservableProperty] private string _searchText = "";
     [ObservableProperty] private bool _onlyChanges = true;
     [ObservableProperty] private bool _onlyChangedEpisodes;
+    [ObservableProperty] private bool _showingSuggestedOrder;
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ScanCommand), nameof(LoadLibrariesCommand), nameof(CancelCommand))]
@@ -63,13 +64,58 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public bool HasSelection => SelectedResult != null;
     public IReadOnlyList<ShowResult> AllResults => _all;
 
-    public IEnumerable<EpisodeResult> SelectedEpisodes =>
-        SelectedResult?.Episodes.Where(e => !OnlyChangedEpisodes || e.Change != EpisodeChange.None) ?? Enumerable.Empty<EpisodeResult>();
+    public IEnumerable<EpisodeResult> SelectedEpisodes
+    {
+        get
+        {
+            var episodes = ShowingSuggestedOrder ? SelectedResult?.SuggestedOrder?.Episodes : SelectedResult?.Episodes;
+            return episodes?.Where(e => !OnlyChangedEpisodes || e.Change != EpisodeChange.None)
+                   ?? Enumerable.Empty<EpisodeResult>();
+        }
+    }
+
+    /// <summary>True when the selected show has a suggested episode group to preview.</summary>
+    public bool HasSuggestedOrder => SelectedResult?.SuggestedOrder is not null;
+
+    public string DetailSummary =>
+        (ShowingSuggestedOrder ? SelectedResult?.SuggestedOrder?.Summary : SelectedResult?.Summary) ?? "";
+
+    public string DetailNotes =>
+        (ShowingSuggestedOrder ? SelectedResult?.SuggestedOrder?.NotesText : SelectedResult?.NotesText) ?? "";
+
+    public string DetailOrderLabel => SelectedResult is not { } result
+        ? ""
+        : ShowingSuggestedOrder && result.MatchingGroup is { } group
+            ? $"Showing \"{group.Name}\" order"
+            : $"Showing {result.CurrentOrderLabel}";
+
+    public string OrderToggleText => ShowingSuggestedOrder
+        ? $"Show {SelectedResult?.CurrentOrderLabel}"
+        : SelectedResult?.MatchingGroup is { } group ? $"Show \"{group.Name}\" order" : "";
+
+    [RelayCommand]
+    private void ToggleSuggestedOrder()
+    {
+        if (HasSuggestedOrder) ShowingSuggestedOrder = !ShowingSuggestedOrder;
+    }
 
     partial void OnSelectedResultChanged(ShowResult? value)
     {
+        ShowingSuggestedOrder = false;
+        NotifySelectionDependents();
+    }
+
+    partial void OnShowingSuggestedOrderChanged(bool value) => NotifySelectionDependents();
+
+    private void NotifySelectionDependents()
+    {
         OnPropertyChanged(nameof(SelectedEpisodes));
         OnPropertyChanged(nameof(HasSelection));
+        OnPropertyChanged(nameof(HasSuggestedOrder));
+        OnPropertyChanged(nameof(DetailSummary));
+        OnPropertyChanged(nameof(DetailNotes));
+        OnPropertyChanged(nameof(DetailOrderLabel));
+        OnPropertyChanged(nameof(OrderToggleText));
     }
 
     partial void OnOnlyChangedEpisodesChanged(bool value) => OnPropertyChanged(nameof(SelectedEpisodes));

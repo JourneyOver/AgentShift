@@ -143,6 +143,16 @@ public sealed class LibraryScanner
                 var loaded = await Task.WhenAll(candidates.Select(g => _tmdb.GetEpisodeGroupAsync(g, ct)));
                 var groups = loaded.OfType<TmdbEpisodeGroup>().ToList();
                 result = ShowComparer.Compare(show, episodes, tmdbShow, groups, currentGroup);
+
+                // The suggestion's percentage says how much it would keep; comparing against the group
+                // itself shows exactly what would still change, which matters when it is below 100%.
+                if (result.MatchingGroup is { } suggestion)
+                {
+                    var suggestedGroup = groups.FirstOrDefault(g =>
+                        string.Equals(g.Info.Id, suggestion.Id, StringComparison.OrdinalIgnoreCase));
+                    if (suggestedGroup is not null)
+                        result.SuggestedOrder = ShowComparer.Compare(show, episodes, tmdbShow, currentGroup: suggestedGroup);
+                }
             }
 
             if (currentGroup is not null)

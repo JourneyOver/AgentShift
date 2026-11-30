@@ -156,6 +156,19 @@ public sealed class ShowResult
     public string SuggestedGroup => MatchingGroup?.Name ??
                                     (CustomGroupPossible ? "Could create a new group" : "");
 
+    /// <summary>
+    /// The same comparison measured with <see cref="MatchingGroup"/> as the baseline, so the app can show
+    /// what would remain if the suggested group were chosen. Null when no group is suggested.
+    /// </summary>
+    public ShowResult? SuggestedOrder { get; set; }
+
+    /// <summary>What the normal comparison is measured against, for the order toggle's label.</summary>
+    public string CurrentOrderLabel => Show.OrderingGroupId is null
+        ? "default TMDB order"
+        : $"current order \"{Show.OrderingLabel}\"";
+
+    public bool HasSuggestedOrder => SuggestedOrder is not null;
+
     public string NotesText => string.Join(Environment.NewLine, Notes);
     public string TmdbUrl => TmdbId is { } id ? $"https://www.themoviedb.org/tv/{id}" : "";
 }

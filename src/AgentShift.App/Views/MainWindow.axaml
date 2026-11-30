@@ -91,15 +91,21 @@
 
       <Border Grid.Row="3" Classes="card" IsVisible="{Binding HasSelection}">
         <Grid RowDefinitions="Auto,Auto,Auto,*">
-          <Grid ColumnDefinitions="*,Auto,Auto">
-            <TextBlock Classes="h2" Text="{Binding SelectedResult.Title}" VerticalAlignment="Center" />
+          <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+            <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+              <TextBlock Classes="h2" Text="{Binding SelectedResult.Title}" TextTrimming="CharacterEllipsis" />
+              <TextBlock Grid.Column="1" Classes="muted" Text="{Binding DetailOrderLabel}" Margin="10,0,0,0"
+                         VerticalAlignment="Center" />
+            </Grid>
             <CheckBox Grid.Column="1" Content="Hide unchanged episodes" IsChecked="{Binding OnlyChangedEpisodes}" Margin="12,0" />
-            <Button Grid.Column="2" Content="Open on TMDB" Click="OnOpenTmdbClick"
+            <Button Grid.Column="2" Content="{Binding OrderToggleText}" Command="{Binding ToggleSuggestedOrderCommand}"
+                    IsVisible="{Binding HasSuggestedOrder}" Margin="0,0,8,0" />
+            <Button Grid.Column="3" Content="Open on TMDB" Click="OnOpenTmdbClick"
                     IsVisible="{Binding SelectedResult.TmdbUrl, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
           </Grid>
-          <TextBlock Grid.Row="1" Text="{Binding SelectedResult.Summary}" TextWrapping="Wrap" Margin="0,4,0,0" />
-          <TextBlock Grid.Row="2" Text="{Binding SelectedResult.NotesText}" TextWrapping="Wrap" Classes="muted" Margin="0,4,0,8"
-                     IsVisible="{Binding SelectedResult.NotesText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+          <TextBlock Grid.Row="1" Text="{Binding DetailSummary}" TextWrapping="Wrap" Margin="0,4,0,0" />
+          <TextBlock Grid.Row="2" Text="{Binding DetailNotes}" TextWrapping="Wrap" Classes="muted" Margin="0,4,0,8"
+                     IsVisible="{Binding DetailNotes, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
           <DataGrid Grid.Row="3" ItemsSource="{Binding SelectedEpisodes}">
             <DataGrid.Columns>
               <DataGridTemplateColumn Header="" Width="28" SortMemberPath="Change">
