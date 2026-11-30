@@ -155,6 +155,11 @@ public sealed class LibraryScanner
                 }
             }
 
+            // Plex is the only server where the suggestion can be selected directly, so ask it whether
+            // this group is actually offered for the show. Failures leave it unknown, never "unavailable".
+            if (result.MatchingGroup is { } availableGroup && _server is IPlexOrderingAvailability availability)
+                result.PlexOrdering = await availability.CheckEpisodeOrderingAsync(show, availableGroup, ct);
+
             if (currentGroup is not null)
                 result.Notes.Insert(0, $"Changes are measured against your current TMDB episode group " +
                                        $"\"{GroupName(currentGroup.Info)}\".");

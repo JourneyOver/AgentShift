@@ -93,6 +93,7 @@ public class ConnectorTests
         var show = Assert.Single(shows);
         Assert.Equal(4607, show.TmdbId);
         Assert.Equal(73739, show.TvdbId);
+        Assert.Equal("plex://show/abc", show.PlexGuid);
         Assert.Equal(OrderingKind.Tvdb, show.OrderingKind);
         Assert.Equal("TheTVDB (DVD)", show.OrderingLabel);
 
@@ -184,6 +185,10 @@ public class ConnectorTests
                 {"MediaContainer":{"Metadata":[
                   {"ratingKey":"1","parentIndex":1,"index":1,"title":"Beta"},
                   {"ratingKey":"2","parentIndex":1,"index":2,"title":"Alpha"}]}}
+                """)
+            .On("/library/metadata/100?includePreferences=1", """
+                {"MediaContainer":{"Metadata":[{"ratingKey":"100","type":"show","Preferences":{"Setting":[
+                  {"id":"showOrdering","value":"","enumValues":"tmdbGroup-g13:Fitting Order"}]}}]}}
                 """);
         var tmdb = new FakeHandler()
             .On("/3/find/555", """{"tv_results":[{"id":9001}]}""")
@@ -227,6 +232,10 @@ public class ConnectorTests
         Assert.True(r.HasSuggestedOrder);
         Assert.Equal(ShowStatus.NoChanges, r.SuggestedOrder!.Status);
         Assert.Equal(0, r.SuggestedOrder.ChangedCount);
+
+        // The scan also records whether Plex offers that group for the show.
+        Assert.NotNull(r.PlexOrdering);
+        Assert.Equal(PlexOrderingAvailability.Available, r.PlexOrdering!.Availability);
     }
 
     [Fact]
@@ -273,6 +282,104 @@ public class ConnectorTests
         Assert.Equal(1, r.SuggestedOrder!.ChangedCount);
         var moved = Assert.Single(r.SuggestedOrder.Episodes, e => e.IsChanged);
         Assert.Equal("S01E11", moved.NewCode);
+    }
+
+    [Fact]
+    public async Task Plex_ordering_check_uses_the_servers_own_ordering_menu()
+    {
+        var h = new FakeHandler()
+            .On("/library/metadata/100?includePreferences=1", """
+                {"MediaContainer":{"Metadata":[{"ratingKey":"100","type":"show","Preferences":{"Setting":[
+                  {"id":"showOrdering","value":"","enumValues":" :Library default|tmdbAiring:The Movie Database (Aired)|tmdbGroup-abc:Fitting Order"}]}}]}}
+                """);
+        using var plex = new PlexConnector(PlexProfile, "tok", "cid", h);
+        var show = new ShowInfo
+        {
+            Id = "100", Title = "X", LibraryId = "2", LibraryName = "TV",
+            PlexGuid = "plex://show/cloud100",
+        };
+        var group = new TmdbEpisodeGroupInfo("abc", "Fitting Order", 3, 2, 1);
+
+        var r = await plex.CheckEpisodeOrderingAsync(show, group);
+
+        Assert.Equal(PlexOrderingAvailability.Available, r.Availability);
+        Assert.Contains("Fitting Order", r.Detail);
+        Assert.DoesNotContain(h.Requests, q => q.RequestUri!.Host == "metadata.provider.plex.tv");
+    }
+
+    [Fact]
+    public async Task Plex_ordering_check_falls_back_to_the_metadata_service()
+    {
+        var h = new FakeHandler()
+            .On("/library/metadata/100?includePreferences=1", """
+                {"MediaContainer":{"Metadata":[{"ratingKey":"100","type":"show","Setting":[
+                  {"id":"showOrdering","value":"tmdbAiring","enumValues":":Library default|tmdbAiring:The Movie Database (Aired)"}]}]}}
+                """)
+            .On("/library/metadata/cloud100", """
+                {"MediaContainer":{"Metadata":[{"ratingKey":"cloud100","type":"show","SeasonType":[
+                  {"id":"tmdbGroup-abc","source":"tmdb","tag":"DVD","title":"The Movie Database (Fitting Order)"}]}]}}
+                """);
+        using var plex = new PlexConnector(PlexProfile, "tok", "cid", h);
+        var show = new ShowInfo
+        {
+            Id = "100", Title = "X", LibraryId = "2", LibraryName = "TV",
+            PlexGuid = "plex://show/cloud100",
+        };
+        var group = new TmdbEpisodeGroupInfo("abc", "Fitting Order", 3, 2, 1);
+
+        var r = await plex.CheckEpisodeOrderingAsync(show, group);
+
+        Assert.Equal(PlexOrderingAvailability.KnownButNotAvailable, r.Availability);
+        Assert.Contains("does not list it for the show yet", r.Detail);
+        Assert.Contains(h.Requests, q => q.RequestUri!.Host == "metadata.provider.plex.tv");
+    }
+
+    [Fact]
+    public async Task Plex_ordering_check_reports_when_plex_does_not_list_the_group()
+    {
+        var h = new FakeHandler()
+            .On("/library/metadata/100?includePreferences=1", """
+                {"MediaContainer":{"Metadata":[{"ratingKey":"100","type":"show","Setting":[
+                  {"id":"showOrdering","value":"tmdbAiring","enumValues":":Library default|tmdbAiring:The Movie Database (Aired)"}]}]}}
+                """)
+            .On("/library/metadata/cloud100", """
+                {"MediaContainer":{"Metadata":[{"ratingKey":"cloud100","type":"show","SeasonType":[
+                  {"id":"tmdbAiring","source":"tmdb","tag":"Aired","title":"The Movie Database (Aired)"}]}]}}
+                """);
+        using var plex = new PlexConnector(PlexProfile, "tok", "cid", h);
+        var show = new ShowInfo
+        {
+            Id = "100", Title = "X", LibraryId = "2", LibraryName = "TV",
+            PlexGuid = "plex://show/cloud100",
+        };
+        var group = new TmdbEpisodeGroupInfo("abc", "Fitting Order", 3, 2, 1);
+
+        var r = await plex.CheckEpisodeOrderingAsync(show, group);
+
+        Assert.Equal(PlexOrderingAvailability.NotKnown, r.Availability);
+        Assert.Contains("does not list", r.Detail);
+    }
+
+    [Fact]
+    public async Task Plex_ordering_check_stays_unknown_when_the_metadata_service_fails()
+    {
+        var h = new FakeHandler()
+            .On("/library/metadata/100?includePreferences=1", """
+                {"MediaContainer":{"Metadata":[{"ratingKey":"100","type":"show","Setting":[
+                  {"id":"showOrdering","value":"tmdbAiring","enumValues":":Library default|tmdbAiring:The Movie Database (Aired)"}]}]}}
+                """);
+        using var plex = new PlexConnector(PlexProfile, "tok", "cid", h);
+        var show = new ShowInfo
+        {
+            Id = "100", Title = "X", LibraryId = "2", LibraryName = "TV",
+            PlexGuid = "plex://show/cloud100",
+        };
+        var group = new TmdbEpisodeGroupInfo("abc", "Fitting Order", 3, 2, 1);
+
+        var r = await plex.CheckEpisodeOrderingAsync(show, group);
+
+        Assert.Equal(PlexOrderingAvailability.Unknown, r.Availability);
+        Assert.Contains("Couldn't check Plex's metadata service", r.Detail);
     }
 
     [Fact]

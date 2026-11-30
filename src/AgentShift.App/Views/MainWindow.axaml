@@ -83,6 +83,7 @@
           <DataGridTextColumn Header="What would change" Binding="{Binding Summary}" Width="4*" />
           <DataGridTextColumn Header="Current order" Binding="{Binding Ordering}" Width="1.5*" />
           <DataGridTextColumn Header="Episode group" Binding="{Binding SuggestedGroup}" Width="1.5*" />
+          <DataGridTextColumn Header="Plex order" Binding="{Binding PlexOrderingShort}" Width="1.4*" />
           <DataGridTextColumn Header="Library" Binding="{Binding Library}" Width="*" />
         </DataGrid.Columns>
       </DataGrid>
@@ -90,7 +91,7 @@
       <GridSplitter Grid.Row="2" ResizeDirection="Rows" Background="Transparent" />
 
       <Border Grid.Row="3" Classes="card" IsVisible="{Binding HasSelection}">
-        <Grid RowDefinitions="Auto,Auto,Auto,*">
+        <Grid RowDefinitions="Auto,Auto,Auto,Auto,*">
           <Grid ColumnDefinitions="*,Auto,Auto,Auto">
             <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
               <TextBlock Classes="h2" Text="{Binding SelectedResult.Title}" TextTrimming="CharacterEllipsis" />
@@ -106,7 +107,9 @@
           <TextBlock Grid.Row="1" Text="{Binding DetailSummary}" TextWrapping="Wrap" Margin="0,4,0,0" />
           <TextBlock Grid.Row="2" Text="{Binding DetailNotes}" TextWrapping="Wrap" Classes="muted" Margin="0,4,0,8"
                      IsVisible="{Binding DetailNotes, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-          <DataGrid Grid.Row="3" ItemsSource="{Binding SelectedEpisodes}">
+          <TextBlock Grid.Row="3" Text="{Binding PlexOrderingText}" TextWrapping="Wrap" Classes="muted" Margin="0,0,0,8"
+                     IsVisible="{Binding HasPlexOrdering}" ToolTip.Tip="{Binding PlexOrderingDetail}" />
+          <DataGrid Grid.Row="4" ItemsSource="{Binding SelectedEpisodes}">
             <DataGrid.Columns>
               <DataGridTemplateColumn Header="" Width="28" SortMemberPath="Change">
                 <DataGridTemplateColumn.CellTemplate>

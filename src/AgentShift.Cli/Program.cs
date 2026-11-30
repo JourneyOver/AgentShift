@@ -192,6 +192,7 @@ internal static class Program
                 if (o.ChangesOnly && r.Severity == 0) continue;
                 Console.WriteLine($"[{r.StatusText}] {r.Title} — {r.Summary}");
                 if (r.Suggestion.Length > 0) Console.WriteLine($"    Tip: {r.Suggestion}");
+                if (r.HasPlexOrdering) Console.WriteLine($"    Plex: {r.PlexOrderingText}");
                 foreach (var e in r.Episodes.Where(e => e.IsChanged).Take(o.ChangesOnly ? 50 : 10))
                     Console.WriteLine($"    {e.CurrentCode} \"{e.CurrentTitle}\" → {e.NewCode} ({e.ChangeText})");
             }

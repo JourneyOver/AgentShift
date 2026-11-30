@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using AgentShift.Core.Models;
+using AgentShift.Core.Servers;
 using AgentShift.Core.Tmdb;
 
 namespace AgentShift.Core.Comparison;
@@ -168,6 +169,32 @@ public sealed class ShowResult
         : $"current order \"{Show.OrderingLabel}\"";
 
     public bool HasSuggestedOrder => SuggestedOrder is not null;
+
+    /// <summary>Whether Plex can select the suggested group, with the reason when it cannot.</summary>
+    public PlexOrderingCheck? PlexOrdering { get; set; }
+
+    public bool HasPlexOrdering => PlexOrdering is not null;
+
+    public string PlexOrderingText => PlexOrdering?.Availability switch
+    {
+        PlexOrderingAvailability.Available => $"Available in Plex now: \"{MatchingGroup?.Name}\"",
+        PlexOrderingAvailability.KnownButNotAvailable =>
+            $"Plex knows \"{MatchingGroup?.Name}\", but this server does not list it yet",
+        PlexOrderingAvailability.NotKnown => $"Plex does not list \"{MatchingGroup?.Name}\"",
+        PlexOrderingAvailability.Unknown => "Plex availability could not be checked",
+        _ => "",
+    };
+
+    public string PlexOrderingShort => PlexOrdering?.Availability switch
+    {
+        PlexOrderingAvailability.Available => "Available now",
+        PlexOrderingAvailability.KnownButNotAvailable => "Known, not listed",
+        PlexOrderingAvailability.NotKnown => "Not listed",
+        PlexOrderingAvailability.Unknown => "Unknown",
+        _ => "",
+    };
+
+    public string PlexOrderingDetail => PlexOrdering?.Detail ?? "";
 
     public string NotesText => string.Join(Environment.NewLine, Notes);
     public string TmdbUrl => TmdbId is { } id ? $"https://www.themoviedb.org/tv/{id}" : "";

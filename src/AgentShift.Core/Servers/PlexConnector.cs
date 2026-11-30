@@ -2,28 +2,44 @@
 // Copyright (C) 2026 stark23x
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AgentShift.Core.Models;
 using AgentShift.Core.Settings;
+using AgentShift.Core.Tmdb;
 
 namespace AgentShift.Core.Servers;
 
 /// <summary>Reads TV libraries from Plex Media Server over its HTTP API.</summary>
-public sealed partial class PlexConnector : IMediaServerConnector
+public sealed partial class PlexConnector : IMediaServerConnector, IPlexOrderingAvailability
 {
     private const string Label = "the Plex server";
+    private const string CloudLabel = "Plex's metadata service";
+    private static readonly Uri CloudBase = new("https://metadata.provider.plex.tv/");
+
     private readonly HttpClient _http;
+    private readonly HttpClient _cloud;
+    private readonly SemaphoreSlim _cloudGate = new(2, 2);
+    private volatile bool _cloudUnavailable;
+    private string? _cloudError;
 
     public ServerType Type => ServerType.Plex;
 
     public PlexConnector(ServerProfile profile, string token, string clientId, HttpMessageHandler? testHandler = null)
     {
         _http = HttpFactory.Create(profile.BuildBaseUri(), profile.AllowInvalidCertificate, null, testHandler);
-        _http.DefaultRequestHeaders.Add("X-Plex-Token", token);
-        _http.DefaultRequestHeaders.Add("X-Plex-Client-Identifier", clientId);
-        _http.DefaultRequestHeaders.Add("X-Plex-Product", AppInfo.Name);
-        _http.DefaultRequestHeaders.Add("X-Plex-Version", AppInfo.Version);
+        _cloud = HttpFactory.Create(CloudBase, false, TimeSpan.FromSeconds(10), testHandler);
+        AddPlexHeaders(_http, token, clientId);
+        AddPlexHeaders(_cloud, token, clientId);
+    }
+
+    private static void AddPlexHeaders(HttpClient http, string token, string clientId)
+    {
+        http.DefaultRequestHeaders.Add("X-Plex-Token", token);
+        http.DefaultRequestHeaders.Add("X-Plex-Client-Identifier", clientId);
+        http.DefaultRequestHeaders.Add("X-Plex-Product", AppInfo.Name);
+        http.DefaultRequestHeaders.Add("X-Plex-Version", AppInfo.Version);
     }
 
     public async Task<ServerIdentity> TestAsync(CancellationToken ct = default)
@@ -84,6 +100,14 @@ public sealed partial class PlexConnector : IMediaServerConnector
                 OrderingKind = library.DefaultOrderingKind,
                 OrderingLabel = library.DefaultOrderingLabel ?? "Library default",
             };
+
+            // The show's Plex metadata id is needed for the cloud ordering check.
+            var plexGuid = m.Str("guid");
+            if (plexGuid is null || !plexGuid.StartsWith("plex://show/", StringComparison.Ordinal))
+                plexGuid = m.Arr("Guid").Select(g => g.Str("id"))
+                    .FirstOrDefault(id => id?.StartsWith("plex://show/", StringComparison.Ordinal) == true);
+            if (plexGuid?.StartsWith("plex://show/", StringComparison.Ordinal) == true)
+                show.PlexGuid = plexGuid;
 
             // A show-level "showOrdering" attribute (present in the list when set) overrides the library default.
             var own = m.Str("showOrdering");
@@ -258,10 +282,170 @@ public sealed partial class PlexConnector : IMediaServerConnector
         _ => agent,
     };
 
+    /// <summary>
+    /// Checks whether Plex offers a suggested TMDB episode group for this show: first the server's own
+    /// Episode ordering menu, then Plex's metadata service. Read-only on both sides.
+    /// </summary>
+    public async Task<PlexOrderingCheck> CheckEpisodeOrderingAsync(ShowInfo show, TmdbEpisodeGroupInfo group,
+        CancellationToken ct = default)
+    {
+        var local = await TryGetLocalOrderingOptionsAsync(show, ct);
+        if (local is not null && MatchesOrdering(local.Current, group.Id))
+            return new PlexOrderingCheck(PlexOrderingAvailability.Available,
+                $"This server already uses \"{group.Name}\" for {show.DisplayTitle}.");
+        if (local is not null && local.Options.Any(o => MatchesOrdering(o.Value, group.Id)))
+            return new PlexOrderingCheck(PlexOrderingAvailability.Available,
+                $"This server lists \"{group.Name}\" in the show's Episode ordering menu.");
+
+        var cloudId = CloudRatingKey(show);
+        if (cloudId is null)
+            return PlexOrderingCheck.Unknown(
+                "This show has no Plex metadata id, so Plex's cloud ordering list could not be checked.");
+
+        if (_cloudUnavailable)
+            return PlexOrderingCheck.Unknown(
+                "Plex's metadata service could not be reached earlier in this scan: " + (_cloudError ?? "unknown error"));
+
+        IReadOnlyList<CloudSeasonType>? cloud;
+        try
+        {
+            cloud = await GetCloudSeasonTypesAsync(cloudId, ct);
+        }
+        catch (ServerException ex)
+        {
+            if (ex.StatusCode is null or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                _cloudUnavailable = true;
+                _cloudError = ex.Message;
+            }
+            return PlexOrderingCheck.Unknown("Couldn't check Plex's metadata service: " + ex.Message);
+        }
+
+        if (cloud is null)
+            return PlexOrderingCheck.Unknown("Plex's metadata service did not return an ordering list for this show.");
+
+        if (cloud.Any(s => MatchesOrdering(s.Id, group.Id)))
+            return local is null
+                ? PlexOrderingCheck.Unknown(
+                    $"Plex's metadata service knows \"{group.Name}\", but this server's ordering menu could not be read.")
+                : new PlexOrderingCheck(PlexOrderingAvailability.KnownButNotAvailable,
+                    $"Plex's metadata service knows \"{group.Name}\" for {show.DisplayTitle}, but this server does not list " +
+                    "it for the show yet. Refresh the show's metadata, and make sure the server version supports TMDB episode groups.");
+
+        return local is null
+            ? PlexOrderingCheck.Unknown(
+                $"Plex's metadata service does not list \"{group.Name}\", and this server's ordering menu could not be read.")
+            : new PlexOrderingCheck(PlexOrderingAvailability.NotKnown,
+                $"Plex's metadata service does not list \"{group.Name}\" for {show.DisplayTitle}. The group exists on TMDB, " +
+                "but Plex has not picked it up.");
+    }
+
+    private async Task<LocalOrderingOptions?> TryGetLocalOrderingOptionsAsync(ShowInfo show, CancellationToken ct)
+    {
+        try
+        {
+            using var doc = await Get($"library/metadata/{show.Id}?includePreferences=1", ct);
+            var metadata = Container(doc).Arr("Metadata").FirstOrDefault();
+            if (metadata.ValueKind != JsonValueKind.Object) return null;
+
+            var settings = metadata.Prop("Preferences") is { ValueKind: JsonValueKind.Object } prefs
+                ? prefs.Arr("Setting").ToList()
+                : metadata.Arr("Setting").ToList();
+            var setting = settings.FirstOrDefault(s =>
+                string.Equals(s.Str("id"), "showOrdering", StringComparison.OrdinalIgnoreCase));
+            if (setting.ValueKind != JsonValueKind.Object) return null;
+
+            return new LocalOrderingOptions(
+                setting.Str("value") ?? "",
+                ParseEnumValues(setting.Str("enumValues")));
+        }
+        catch (ServerException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<IReadOnlyList<CloudSeasonType>?> GetCloudSeasonTypesAsync(string cloudId, CancellationToken ct)
+    {
+        using var doc = await GetCloudJsonAsync($"library/metadata/{Uri.EscapeDataString(cloudId)}", ct);
+        var metadata = CloudContainer(doc).Arr("Metadata").FirstOrDefault();
+        if (metadata.ValueKind != JsonValueKind.Object) return null;
+
+        return metadata.Arr("SeasonType")
+            .Select(s => new CloudSeasonType(s.Str("id") ?? "", s.Str("title") ?? s.Str("tag") ?? "", s.Str("source") ?? ""))
+            .Where(s => s.Id.Length > 0)
+            .ToList();
+    }
+
+    private async Task<JsonDocument> GetCloudJsonAsync(string url, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            await _cloudGate.WaitAsync(ct);
+            try
+            {
+                return await HttpFactory.GetJsonAsync(_cloud, url, CloudLabel, ct);
+            }
+            catch (ServerException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests && attempt < 3)
+            {
+                // Plex's cloud provider rate limits; back off and try again.
+            }
+            finally
+            {
+                _cloudGate.Release();
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(500 * Math.Pow(2, attempt)), ct);
+        }
+    }
+
+    private static IReadOnlyList<OrderingOption> ParseEnumValues(string? values)
+    {
+        var list = new List<OrderingOption>();
+        if (string.IsNullOrWhiteSpace(values)) return list;
+
+        foreach (var part in values.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var colon = part.IndexOf(':');
+            var value = colon < 0 ? part : part[..colon];
+            var label = colon < 0 ? part : part[(colon + 1)..];
+            if (!string.IsNullOrWhiteSpace(value))
+                list.Add(new OrderingOption(value.Trim(), label.Trim()));
+        }
+        return list;
+    }
+
+    private static bool MatchesOrdering(string? value, string groupId)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        if (string.Equals(value, groupId, StringComparison.OrdinalIgnoreCase)) return true;
+        return TryGetEpisodeGroupId(value, out var id) &&
+               string.Equals(id, groupId, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? CloudRatingKey(ShowInfo show)
+    {
+        const string prefix = "plex://show/";
+        if (show.PlexGuid is not { } guid || !guid.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var id = guid[prefix.Length..].Trim('/');
+        return id.Length == 0 ? null : id;
+    }
+
+    private sealed record LocalOrderingOptions(string Current, IReadOnlyList<OrderingOption> Options);
+    private sealed record OrderingOption(string Value, string Label);
+    private sealed record CloudSeasonType(string Id, string Title, string Source);
+
     private Task<JsonDocument> Get(string url, CancellationToken ct) => HttpFactory.GetJsonAsync(_http, url, Label, ct);
 
     private static JsonElement Container(JsonDocument doc) =>
         doc.RootElement.Prop("MediaContainer") ?? throw new ServerException("The Plex server sent an unexpected reply.");
 
-    public void Dispose() => _http.Dispose();
+    private static JsonElement CloudContainer(JsonDocument doc) =>
+        doc.RootElement.Prop("MediaContainer") ?? throw new ServerException("Plex's metadata service sent an unexpected reply.");
+
+    public void Dispose()
+    {
+        _cloud.Dispose();
+        _http.Dispose();
+        _cloudGate.Dispose();
+    }
 }

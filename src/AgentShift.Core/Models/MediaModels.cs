@@ -54,6 +54,9 @@ public sealed class ShowInfo
     /// </summary>
     public string? OrderingGroupId { get; set; }
 
+    /// <summary>Plex's own metadata id for the show, e.g. "plex://show/5d9c080d3c3f87001f3460e8". Null on other servers.</summary>
+    public string? PlexGuid { get; set; }
+
     public string? Path { get; init; }
 
     public string DisplayTitle => Year is { } y ? $"{Title} ({y})" : Title;

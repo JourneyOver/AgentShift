@@ -93,6 +93,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
         ? $"Show {SelectedResult?.CurrentOrderLabel}"
         : SelectedResult?.MatchingGroup is { } group ? $"Show \"{group.Name}\" order" : "";
 
+    public string PlexOrderingText => SelectedResult?.PlexOrderingText ?? "";
+
+    public string PlexOrderingDetail => SelectedResult?.PlexOrderingDetail ?? "";
+
+    public bool HasPlexOrdering => SelectedResult?.HasPlexOrdering ?? false;
+
     [RelayCommand]
     private void ToggleSuggestedOrder()
     {
@@ -116,6 +122,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(DetailNotes));
         OnPropertyChanged(nameof(DetailOrderLabel));
         OnPropertyChanged(nameof(OrderToggleText));
+        OnPropertyChanged(nameof(HasPlexOrdering));
+        OnPropertyChanged(nameof(PlexOrderingText));
+        OnPropertyChanged(nameof(PlexOrderingDetail));
     }
 
     partial void OnOnlyChangedEpisodesChanged(bool value) => OnPropertyChanged(nameof(SelectedEpisodes));
