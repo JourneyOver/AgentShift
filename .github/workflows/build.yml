@@ -98,7 +98,7 @@ jobs:
           dotnet-version: 8.0.x
       - run: dotnet test tests/AgentShift.Core.Tests -c Release
 
-  windows-linux:
+  windows:
     needs: [version, test]
     runs-on: ubuntu-latest
     env:
@@ -110,10 +110,25 @@ jobs:
           dotnet-version: 8.0.x
       - run: sudo apt-get update && sudo apt-get install -y wixl zip
       - run: packaging/build.sh windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+
+  linux:
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    env:
+      AGENTSHIFT_VERSION: ${{ needs.version.outputs.package_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
       - run: packaging/build.sh linux
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-linux
+          name: linux
           path: dist/*
 
   macos:
@@ -132,9 +147,12 @@ jobs:
           name: macos
           path: dist/*
 
+  # Publishing needs at least one platform build to succeed, not all of them:
+  # !cancelled() keeps a failed platform from suppressing the release, and the
+  # artifact download below takes whatever the successful builds produced.
   release:
-    if: needs.version.outputs.release == 'true'
-    needs: [version, windows-linux, macos]
+    if: ${{ !cancelled() && needs.version.outputs.release == 'true' && (needs.windows.result == 'success' || needs.linux.result == 'success' || needs.macos.result == 'success') }}
+    needs: [version, windows, linux, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -154,8 +172,8 @@ jobs:
     # Rolling dev build: every push to main refreshes the "dev" prerelease, so
     # testers always get the newest main. Skipped when a stable release is
     # published from the same run, since that commit is already available there.
-    if: needs.version.outputs.release != 'true' && github.ref == 'refs/heads/main'
-    needs: [version, windows-linux, macos]
+    if: ${{ !cancelled() && needs.version.outputs.release != 'true' && github.ref == 'refs/heads/main' && (needs.windows.result == 'success' || needs.linux.result == 'success' || needs.macos.result == 'success') }}
+    needs: [version, windows, linux, macos]
     runs-on: ubuntu-latest
     concurrency:
       group: dev-release
@@ -183,6 +201,9 @@ jobs:
           overwrite_files: true
           files: dist/*
       - name: Remove assets from older dev builds
+        # Only once every platform built: a partial run must keep the previous
+        # build's assets for the platform that failed instead of deleting them.
+        if: needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE_VERSION: ${{ needs.version.outputs.package_version }}
