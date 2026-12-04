@@ -239,6 +239,61 @@ public class ConnectorTests
     }
 
     [Fact]
+    public async Task Scan_prefers_a_fully_matching_group_that_plex_lists()
+    {
+        // Both groups restore the library order, but only the second is in the server's ordering menu.
+        var plex = new FakeHandler()
+            .On("/library/metadata/100/allLeaves", """
+                {"MediaContainer":{"Metadata":[
+                  {"ratingKey":"1","parentIndex":1,"index":1,"title":"Departure"},
+                  {"ratingKey":"2","parentIndex":1,"index":2,"title":"Arrival"}]}}
+                """)
+            .On("/library/metadata/100?includePreferences=1", """
+                {"MediaContainer":{"Metadata":[{"ratingKey":"100","type":"show","Preferences":{"Setting":[
+                  {"id":"showOrdering","value":"","enumValues":" :Library default|tmdbGroup-listed:Listed Order"}]}}]}}
+                """);
+        var tmdb = new FakeHandler()
+            .On("/3/find/555", """{"tv_results":[{"id":9010}]}""")
+            .On("/3/tv/9010/season/1", """
+                {"episodes":[
+                  {"id":1,"season_number":1,"episode_number":1,"name":"Arrival"},
+                  {"id":2,"season_number":1,"episode_number":2,"name":"Departure"}]}
+                """)
+            .On("/3/tv/9010?", """
+                {"id":9010,"name":"Two Orders","first_air_date":"2020-01-01","seasons":[{"season_number":1}],
+                 "episode_groups":{"results":[
+                   {"id":"unlisted","name":"Unlisted Order","type":3,"episode_count":2,"group_count":1},
+                   {"id":"listed","name":"Listed Order","type":3,"episode_count":2,"group_count":1}]}}
+                """)
+            .On("/3/tv/episode_group/unlisted", """
+                {"id":"unlisted","name":"Unlisted Order","type":3,"groups":[
+                  {"id":"s1","name":"Season 1","order":1,"episodes":[{"id":2,"order":0},{"id":1,"order":1}]}]}
+                """)
+            .On("/3/tv/episode_group/listed", """
+                {"id":"listed","name":"Listed Order","type":3,"groups":[
+                  {"id":"s1","name":"Season 1","order":1,"episodes":[{"id":2,"order":0},{"id":1,"order":1}]}]}
+                """);
+
+        using var server = new PlexConnector(PlexProfile, "tok", "cid", plex);
+        using var client = new TmdbClient("0123456789abcdef0123456789abcdef", "en-US", tmdb);
+        var show = new ShowInfo
+        {
+            Id = "100", Title = "Two Orders", Year = 2020, LibraryId = "2", LibraryName = "TV Shows",
+            TvdbId = 555, OrderingKind = OrderingKind.Tvdb, OrderingLabel = "TheTVDB (Aired)",
+        };
+
+        var r = await new LibraryScanner(server, client, new ScanOptions()).ScanShowAsync(show, CancellationToken.None);
+
+        Assert.Equal(ShowStatus.Changes, r.Status);
+        Assert.Equal("listed", r.MatchingGroup!.Id);
+        Assert.Equal("Listed Order", r.SuggestedGroup);
+        Assert.Equal(PlexOrderingAvailability.Available, r.PlexOrdering!.Availability);
+        Assert.NotNull(r.SuggestedOrder);
+        Assert.Equal(0, r.SuggestedOrder!.ChangedCount);
+        Assert.Contains(r.Notes, n => n.Contains("Listed Order"));
+    }
+
+    [Fact]
     public async Task Scan_previews_a_suggested_group_below_100_percent()
     {
         // Library order is E2, E1, E3..E10; TMDB's default is E1..E10.

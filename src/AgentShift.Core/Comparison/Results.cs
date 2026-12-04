@@ -110,6 +110,12 @@ public sealed class ShowResult
     public double MatchingGroupScore { get; set; }
 
     /// <summary>
+    /// Every group that keeps the current numbering exactly. More than one can tie when their layouts
+    /// coincide, which lets the caller prefer a group the server actually offers.
+    /// </summary>
+    public List<TmdbEpisodeGroupInfo> FullyMatchingGroups { get; } = new();
+
+    /// <summary>
     /// True when no existing group keeps the numbering, but a new one could: every file is its own TMDB
     /// episode and any numbering holes can be filled from episodes TMDB has.
     /// </summary>

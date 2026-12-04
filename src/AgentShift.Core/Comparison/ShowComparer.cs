@@ -378,6 +378,8 @@ public static class ShowComparer
             var hits = identified.Count(r => g.Positions.TryGetValue(r.Match!.Id, out var p) &&
                                              p.Season == r.Current.Season && p.Episode == r.Current.Episode);
             var score = (double)hits / identified.Count;
+            if (hits == identified.Count && !string.Equals(g.Info.Id, currentGroup?.Info.Id, StringComparison.OrdinalIgnoreCase))
+                result.FullyMatchingGroups.Add(g.Info);
             if (score > bestScore) { best = g; bestScore = score; }
         }
 

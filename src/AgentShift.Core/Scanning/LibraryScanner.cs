@@ -132,6 +132,8 @@ public sealed class LibraryScanner
                 result = ShowComparer.Compare(show, episodes, tmdbShow, currentGroup: currentGroup);
             }
 
+            var plexAvailability = _server as IPlexOrderingAvailability;
+            PlexOrderingCheck? plexCheck = null;
             if (_options.CheckEpisodeGroups && result.Status is ShowStatus.Changes or ShowStatus.NeedsReview)
             {
                 // Every group has to be read: there is no useful order to the list, and a show can have
@@ -144,12 +146,41 @@ public sealed class LibraryScanner
                 var groups = loaded.OfType<TmdbEpisodeGroup>().ToList();
                 result = ShowComparer.Compare(show, episodes, tmdbShow, groups, currentGroup);
 
+                // Several groups can keep the numbering exactly. Prefer one the server's Episode ordering
+                // menu actually lists: naming a group it cannot offer would make the suggestion unusable.
+                // Accuracy is never traded for availability, so only exact matches are considered.
+                if (result.MatchingGroup is { } suggestion && plexAvailability is not null)
+                {
+                    plexCheck = await plexAvailability.CheckEpisodeOrderingAsync(show, suggestion, ct);
+                    if (plexCheck.Availability is not PlexOrderingAvailability.Available)
+                    {
+                        foreach (var candidate in result.FullyMatchingGroups)
+                        {
+                            if (string.Equals(candidate.Id, suggestion.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!groups.Any(g => string.Equals(g.Info.Id, candidate.Id, StringComparison.OrdinalIgnoreCase)))
+                                continue;
+
+                            var check = await plexAvailability.CheckEpisodeOrderingAsync(show, candidate, ct);
+                            if (check.Availability is not PlexOrderingAvailability.Available) continue;
+
+                            // Compare again with the listed group first, so the suggestion, its note and
+                            // the preview all describe the group that can actually be selected.
+                            groups = groups
+                                .OrderBy(g => string.Equals(g.Info.Id, candidate.Id, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                                .ToList();
+                            result = ShowComparer.Compare(show, episodes, tmdbShow, groups, currentGroup);
+                            plexCheck = check;
+                            break;
+                        }
+                    }
+                }
+
                 // The suggestion's percentage says how much it would keep; comparing against the group
                 // itself shows exactly what would still change, which matters when it is below 100%.
-                if (result.MatchingGroup is { } suggestion)
+                if (result.MatchingGroup is { } suggested && groups.Count > 0)
                 {
                     var suggestedGroup = groups.FirstOrDefault(g =>
-                        string.Equals(g.Info.Id, suggestion.Id, StringComparison.OrdinalIgnoreCase));
+                        string.Equals(g.Info.Id, suggested.Id, StringComparison.OrdinalIgnoreCase));
                     if (suggestedGroup is not null)
                         result.SuggestedOrder = ShowComparer.Compare(show, episodes, tmdbShow, currentGroup: suggestedGroup);
                 }
@@ -157,8 +188,8 @@ public sealed class LibraryScanner
 
             // Plex is the only server where the suggestion can be selected directly, so ask it whether
             // this group is actually offered for the show. Failures leave it unknown, never "unavailable".
-            if (result.MatchingGroup is { } availableGroup && _server is IPlexOrderingAvailability availability)
-                result.PlexOrdering = await availability.CheckEpisodeOrderingAsync(show, availableGroup, ct);
+            if (result.MatchingGroup is { } availableGroup && plexAvailability is not null)
+                result.PlexOrdering = plexCheck ?? await plexAvailability.CheckEpisodeOrderingAsync(show, availableGroup, ct);
 
             if (currentGroup is not null)
                 result.Notes.Insert(0, $"Changes are measured against your current TMDB episode group " +
